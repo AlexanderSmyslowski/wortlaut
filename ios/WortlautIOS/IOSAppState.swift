@@ -693,4 +693,69 @@ final class IOSAppState {
             vocabularyErrorMessage = "Wiederherstellen fehlgeschlagen: \(error.localizedDescription)"
         }
     }
+
+    func importVocabularyFile(from url: URL) {
+        guard vocabularyLoadError == nil else {
+            vocabularyErrorMessage = "Import ist wegen eines Ladefehlers gesperrt."
+            return
+        }
+        vocabularyErrorMessage = nil
+        statusMessage = nil
+
+        Task { [weak self] in
+            let loadResult: Result<Vocabulary, Error> = await Task.detached(priority: .userInitiated) {
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer {
+                    if didAccess { url.stopAccessingSecurityScopedResource() }
+                }
+                do {
+                    guard url.isFileURL else {
+                        throw SharedInboxError.invalidSource("Nur lokale Dateien sind erlaubt.")
+                    }
+                    let values = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
+                    if values.isSymbolicLink == true {
+                        throw SharedInboxError.invalidSource("Symbolische Links sind nicht erlaubt.")
+                    }
+                    guard values.isRegularFile == true else {
+                        throw SharedInboxError.invalidSource(url.lastPathComponent)
+                    }
+                    let size = Int64(values.fileSize ?? 0)
+                    guard size > 0 else {
+                        throw SharedInboxError.emptyFile
+                    }
+                    guard size <= 2 * 1024 * 1024 else {
+                        throw SharedInboxError.fileTooLarge(limitMB: 2)
+                    }
+                    let data = try Data(contentsOf: url)
+                    let decoded = try JSONDecoder().decode(Vocabulary.self, from: data)
+                    return .success(decoded)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            guard let self else { return }
+            switch loadResult {
+            case .failure(let error):
+                self.vocabularyErrorMessage = "Wörterbuch konnte nicht importiert werden: \(error.localizedDescription)"
+            case .success(let imported):
+                let merged = VocabularyStore.merge(primary: self.vocabulary, secondary: imported)
+                do {
+                    let targetURL = try VocabularyStore.url(for: self.vocabularyLocation)
+                    try merged.save(to: targetURL)
+                    self.vocabulary = merged
+                    self.deletedRuleForUndo = nil
+                } catch {
+                    self.vocabularyErrorMessage = "Importiertes Wörterbuch konnte nicht gespeichert werden: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func exportedVocabularyJSONString() -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(vocabulary) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
 }

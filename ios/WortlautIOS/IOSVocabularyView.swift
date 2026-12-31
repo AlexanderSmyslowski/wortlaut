@@ -1,10 +1,12 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WortlautCore
 
 struct IOSVocabularyView: View {
     @Bindable var appState: IOSAppState
     @State private var canonicalInput = ""
     @State private var aliasesInput = ""
+    @State private var showJSONImporter = false
 
     var body: some View {
         NavigationStack {
@@ -59,6 +61,31 @@ struct IOSVocabularyView: View {
             }
             .navigationTitle("Wörterbuch")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showJSONImporter = true
+                    } label: {
+                        Label("JSON importieren", systemImage: "square.and.arrow.down")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(appState.vocabularyLoadError != nil)
+                }
+            }
+            .fileImporter(
+                isPresented: $showJSONImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let first = urls.first {
+                        appState.importVocabularyFile(from: first)
+                    }
+                case .failure(let error):
+                    appState.vocabularyErrorMessage = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -77,9 +104,16 @@ struct IOSVocabularyView: View {
             } else {
                 LabeledContent("Speicherort", value: VocabularyLocation.local.label)
                     .frame(minHeight: 44)
-                Text("Das Wörterbuch wird lokal auf diesem iPhone gespeichert. iCloud-Synchronisation ist in diesem Build deaktiviert, da dafür ein gemeinsamer iCloud-Container im Apple-Entwicklerkonto und ein abgestimmter Mac-Speicherpfad erforderlich sind.")
+                Text("Das Wörterbuch wird lokal auf diesem iPhone gespeichert. Über den Import oben rechts können Sie eine vocabulary.json direkt aus iCloud Drive oder Dateien übernehmen.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+
+            if let json = appState.exportedVocabularyJSONString(), !appState.vocabulary.rules.isEmpty {
+                ShareLink(item: json, subject: Text("Wortlaut Wörterbuch")) {
+                    Label("Wörterbuch als JSON teilen", systemImage: "square.and.arrow.up")
+                        .frame(minHeight: 44)
+                }
             }
         } header: {
             Text("Speicherort")
