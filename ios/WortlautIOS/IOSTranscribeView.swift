@@ -22,6 +22,14 @@ struct IOSTranscribeView: View {
                     messageBanner(text: error, isError: true) {
                         appState.errorMessage = nil
                     }
+                } else if let kbReq = appState.preparedKeyboardRequest {
+                    messageBanner(
+                        text: "Tastatur-Diktat vorbereitet (\(kbReq.language.label)). Tippen Sie unten auf „Aufnahme starten“, um den Text für die Wortlaut-Tastatur aufzunehmen.",
+                        isError: false
+                    ) {
+                        appState.preparedKeyboardRequest = nil
+                        appState.statusMessage = nil
+                    }
                 } else if let status = appState.statusMessage {
                     messageBanner(text: status, isError: false) {
                         appState.statusMessage = nil
@@ -215,24 +223,39 @@ struct IOSTranscribeView: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 let isCopied = appState.copiedResultID == result.id
                 Button {
                     appState.copyResult(result)
                 } label: {
-                    Label(isCopied ? "Kopiert" : "Text kopieren",
+                    Label(isCopied ? "Kopiert" : "Kopieren",
                           systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel(isCopied ? "Text kopiert" : "Text kopieren")
 
-                ShareLink(item: result.text) {
-                    Label("Teilen", systemImage: "square.and.arrow.up")
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 8)
+                let isPublished = appState.keyboardPublishedResultID == result.id
+                Button {
+                    appState.publishResultToKeyboard(result)
+                } label: {
+                    Label(isPublished ? "In Tastatur" : "Für Tastatur",
+                          systemImage: isPublished ? "checkmark" : "keyboard")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityLabel(isPublished ? "Für Tastatur bereitgestellt" : "Text für Wortlaut-Tastatur bereitstellen")
+
+                ShareLink(item: result.text) {
+                    Image(systemName: "square.and.arrow.up")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Text teilen")
             }
         }
         .padding(16)

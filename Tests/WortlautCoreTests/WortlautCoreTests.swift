@@ -236,6 +236,85 @@ func sharedInboxSymlinkAndHiddenCommit() throws {
     #expect(pending.first?.lastPathComponent == committed.lastPathComponent)
 }
 
+@Test("KeyboardBridge speichert koordiniert, lehnt Symlinks/Übergröße ab, schützt neuere Diktate und prüft Deep-Links streng")
+func keyboardBridgeRoundtripAndDeepLinks() throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-kb-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let bridge = KeyboardBridge(directoryURL: dir)
+    #expect(try bridge.loadLatestResult() == nil)
+
+    // Leerer Text wird abgelehnt
+    #expect(throws: KeyboardBridgeError.self) {
+        try bridge.saveResult(KeyboardDictationResult(text: "   ", languageCode: "de"))
+    }
+
+    // Übergröße (> 256 KB) wird beim Speichern abgelehnt
+    let hugeText = String(repeating: "A", count: KeyboardBridge.maxPayloadBytes + 1024)
+    #expect(throws: KeyboardBridgeError.self) {
+        try bridge.saveResult(KeyboardDictationResult(text: hugeText, languageCode: "de"))
+    }
+
+    // Diktat speichern, lesen, als eingefügt markieren
+    let first = KeyboardDictationResult(text: "Bitte PR auf GitHub mergen.", languageCode: "de")
+    try bridge.saveResult(first)
+    let loaded = try #require(try bridge.loadLatestResult())
+    #expect(loaded.id == first.id)
+    #expect(loaded.text == "Bitte PR auf GitHub mergen.")
+    #expect(loaded.isUninserted)
+
+    try bridge.markInserted(id: first.id)
+    let afterInsert = try #require(try bridge.loadLatestResult())
+    #expect(!afterInsert.isUninserted)
+
+    // Neues Diktat überschreibt; altes Löschen mit veralteter ID darf neues Diktat NICHT entfernen
+    let newer = KeyboardDictationResult(text: "Neues Diktat für T3 Code.", languageCode: "de")
+    try bridge.saveResult(newer)
+    let removedStale = try bridge.clearLatestResult(ifMatching: first.id)
+    #expect(!removedStale)
+    #expect(try bridge.loadLatestResult()?.id == newer.id)
+
+    // Veraltetes markInserted darf neues Diktat NICHT als eingefügt markieren
+    try bridge.markInserted(id: first.id)
+    #expect(try bridge.loadLatestResult()?.isUninserted == true)
+
+    // Korrekte ID entfernt das aktuelle Diktat sauber
+    let removedCurrent = try bridge.clearLatestResult(ifMatching: newer.id)
+    #expect(removedCurrent)
+    #expect(try bridge.loadLatestResult() == nil)
+
+    // Symlink an der Zielstelle muss über O_NOFOLLOW abgelehnt werden
+    let secretFile = dir.appendingPathComponent("secret.json")
+    try Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"text\":\"x\",\"languageCode\":\"de\",\"createdAt\":\"2026-12-31T18:00:00Z\"}".utf8).write(to: secretFile)
+    let targetFile = dir.appendingPathComponent("latest-dictation.json")
+    try FileManager.default.createSymbolicLink(at: targetFile, withDestinationURL: secretFile)
+    #expect(throws: KeyboardBridgeError.self) {
+        _ = try bridge.loadLatestResult()
+    }
+    try FileManager.default.removeItem(at: targetFile)
+
+    // Übergröße auf Platte wird beim Lesen ebenfalls abgelehnt
+    try Data(repeating: 0x20, count: KeyboardBridge.maxPayloadBytes + 16).write(to: targetFile)
+    #expect(throws: KeyboardBridgeError.self) {
+        _ = try bridge.loadLatestResult()
+    }
+
+    // Deep-Links bauen & streng validieren
+    let deURL = KeyboardDeepLink.dictateURL(language: .german)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: deURL) == .german)
+    let enURL = KeyboardDeepLink.dictateURL(language: .english)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: enURL) == .english)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate")!) == .german)
+    // Ungültige Codes, zusätzliche Pfade, unbekannte/doppelte Parameter werden strikt abgelehnt
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://inbox")!) == nil)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "https://example.com/dictate")!) == nil)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate?lang=zz")!) == nil)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate/extra?lang=de")!) == nil)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate?lang=de&foo=bar")!) == nil)
+    #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate?lang=de&lang=en")!) == nil)
+}
+
 #if os(macOS)
 struct StubEngine: TranscriptionEngine {
     func transcribe(_ request: TranscriptionRequest, vocabulary: Vocabulary) async throws -> TranscriptionResult {

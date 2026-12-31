@@ -36,6 +36,14 @@ struct IOSSettingsView: View {
                 }
 
                 Section {
+                    Text("Aktivieren Sie die Wortlaut-Tastatur unter Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → Wortlaut. Mit „Vollem Zugriff“ können Sie Diktate aus dieser App per Tipp auf „Für Tastatur“ direkt in T3 Code, WhatsApp oder E-Mail einfügen – vollständig offline.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Wortlaut-Tastatur")
+                }
+
+                Section {
                     Text("Tippen Sie in WhatsApp oder Apple Sprachmemos auf „Teilen“ und wählen Sie „Wortlaut“. Die Aufnahme wird offline übernommen und beim Öffnen direkt transkribiert.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)

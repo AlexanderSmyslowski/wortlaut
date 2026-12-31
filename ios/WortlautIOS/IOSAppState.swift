@@ -12,11 +12,24 @@ final class IOSAppState {
     private static let formatKey = "wortlaut.ios.format"
     private static let vocabLocationKey = "wortlaut.ios.vocabularyLocation"
 
+    struct KeyboardRequest: Equatable, Sendable {
+        let id: UUID
+        let language: TranscriptionLanguage
+
+        init(id: UUID = UUID(), language: TranscriptionLanguage) {
+            self.id = id
+            self.language = language
+        }
+    }
+
     struct PendingJob: Identifiable, Sendable {
         let id: UUID
         let url: URL
         let cleanupDirectory: Bool
         let isUserRecording: Bool
+        let languageOverride: TranscriptionLanguage?
+        let formatOverride: OutputFormat?
+        let publishToKeyboard: Bool
         let inboxCleanup: SharedInbox?
         let inboxOriginalURL: URL?
 
@@ -25,6 +38,9 @@ final class IOSAppState {
             url: URL,
             cleanupDirectory: Bool,
             isUserRecording: Bool,
+            languageOverride: TranscriptionLanguage? = nil,
+            formatOverride: OutputFormat? = nil,
+            publishToKeyboard: Bool = false,
             inboxCleanup: SharedInbox?,
             inboxOriginalURL: URL?
         ) {
@@ -32,6 +48,9 @@ final class IOSAppState {
             self.url = url
             self.cleanupDirectory = cleanupDirectory
             self.isUserRecording = isUserRecording
+            self.languageOverride = languageOverride
+            self.formatOverride = formatOverride
+            self.publishToKeyboard = publishToKeyboard
             self.inboxCleanup = inboxCleanup
             self.inboxOriginalURL = inboxOriginalURL
         }
@@ -61,6 +80,11 @@ final class IOSAppState {
 
     var results: [TranscriptionResult] = []
     var selectedResultID: UUID?
+    var selectedTab: Int = 0
+    /// Nur eine explizit bestätigte Tastatur-Anfrage übernimmt ihr eigenes Ergebnis in die Tastatur-Brücke.
+    var preparedKeyboardRequest: KeyboardRequest?
+    var activeRecordingKeyboardRequest: KeyboardRequest?
+    var keyboardPublishedResultID: UUID?
     var errorMessage: String?
     var statusMessage: String?
     var copiedResultID: UUID?
@@ -162,6 +186,7 @@ final class IOSAppState {
     }
 
     func handleAppMovedToBackground() {
+        preparedKeyboardRequest = nil
         handleRecordingInterrupted()
     }
 
@@ -187,10 +212,17 @@ final class IOSAppState {
         }
     }
 
-    func startRecording() {
+    func startRecording(preserveStatus: Bool = false) {
         guard !isRecordingBusy else { return }
         errorMessage = nil
-        statusMessage = nil
+        if !preserveStatus {
+            statusMessage = nil
+        }
+        // Übernimmt eine vorbereitete Tastatur-Anfrage erst nach explizitem Tipp des Nutzers auf „Aufnahme starten“.
+        let claimedKeyboardRequest = preparedKeyboardRequest
+        preparedKeyboardRequest = nil
+        activeRecordingKeyboardRequest = claimedKeyboardRequest
+
         isStartingRecording = true
         recordingOperationID &+= 1
         let opID = recordingOperationID
@@ -213,9 +245,11 @@ final class IOSAppState {
                 self.recordingElapsedSeconds = 0
                 self.startRecordingTimer()
             } catch is CancellationError {
+                self.activeRecordingKeyboardRequest = nil
                 self.recorder.cancelRecording()
             } catch {
                 if self.recordingOperationID == opID {
+                    self.activeRecordingKeyboardRequest = nil
                     self.errorMessage = error.localizedDescription
                 }
             }
@@ -232,12 +266,18 @@ final class IOSAppState {
         isRecording = false
         recordingElapsedSeconds = 0
 
+        let kbRequest = activeRecordingKeyboardRequest
+        activeRecordingKeyboardRequest = nil
+
         do {
             let wavURL = try recorder.stopRecording()
             enqueueJob(PendingJob(
                 url: wavURL,
                 cleanupDirectory: true,
                 isUserRecording: true,
+                languageOverride: kbRequest?.language,
+                formatOverride: kbRequest != nil ? .text : nil,
+                publishToKeyboard: kbRequest != nil,
                 inboxCleanup: nil,
                 inboxOriginalURL: nil
             ))
@@ -254,6 +294,7 @@ final class IOSAppState {
         recordingStartTask?.cancel()
         recordingStartTask = nil
         isStartingRecording = false
+        activeRecordingKeyboardRequest = nil
         stopRecordingTimer()
         recorder.cancelRecording()
         isRecording = false
@@ -301,6 +342,7 @@ final class IOSAppState {
     func importAudioFiles(urls: [URL]) {
         errorMessage = nil
         statusMessage = nil
+        preparedKeyboardRequest = nil
 
         Task { [weak self] in
             let imported = await Task.detached(priority: .userInitiated) {
@@ -352,10 +394,44 @@ final class IOSAppState {
     }
 
     func handleIncomingURL(_ url: URL) {
-        if url.scheme?.lowercased() == "wortlaut" {
+        if let requestedLanguage = KeyboardDeepLink.parseDictateRequest(from: url) {
+            selectedTab = 0
+            // Kein automatischer Mikrofonstart aus einem fremden URL-Aufruf:
+            // Nutzer bestätigt den Start explizit in der App; laufende Aufnahmen bleiben unberührt.
+            if isRecordingBusy {
+                statusMessage = "Es läuft bereits eine Aufnahme. Ein neues Tastatur-Diktat kann danach gestartet werden."
+                return
+            }
+            preparedKeyboardRequest = KeyboardRequest(language: requestedLanguage)
+            errorMessage = nil
+            statusMessage = "Tastatur-Diktat vorbereitet (\(requestedLanguage.label)). Tippen Sie unten auf „Aufnahme starten“."
+            return
+        }
+        if url.scheme?.lowercased() == KeyboardDeepLink.scheme,
+           url.host?.lowercased() == KeyboardDeepLink.inboxHost {
+            selectedTab = 0
             processSharedInbox()
         } else if url.isFileURL {
+            selectedTab = 0
             importAudioFiles(urls: [url])
+        }
+    }
+
+    func publishResultToKeyboard(_ result: TranscriptionResult) {
+        errorMessage = nil
+        do {
+            let bridge = try KeyboardBridge.appGroup()
+            let payload = KeyboardDictationResult(
+                id: result.id,
+                text: result.text,
+                languageCode: result.detectedLanguage,
+                createdAt: result.createdAt
+            )
+            try bridge.saveResult(payload)
+            keyboardPublishedResultID = result.id
+            statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -460,11 +536,12 @@ final class IOSAppState {
         currentJobName = job.url.lastPathComponent
         errorMessage = nil
         statusMessage = nil
+        preparedKeyboardRequest = nil
 
         let request = TranscriptionRequest(
             audioURL: job.url,
-            language: selectedLanguage,
-            format: selectedFormat
+            language: job.languageOverride ?? selectedLanguage,
+            format: job.formatOverride ?? selectedFormat
         )
         let vocabSnapshot = vocabulary
         let previousTask = drainingTask
@@ -500,6 +577,24 @@ final class IOSAppState {
                     self.results.removeLast(self.results.count - 50)
                 }
                 self.selectedResultID = result.id
+
+                // Nur explizit für die Tastatur bestimmte Aufträge veröffentlichen – private Importe bleiben privat.
+                if job.publishToKeyboard {
+                    do {
+                        let bridge = try KeyboardBridge.appGroup()
+                        let payload = KeyboardDictationResult(
+                            id: result.id,
+                            text: result.text,
+                            languageCode: result.detectedLanguage,
+                            createdAt: result.createdAt
+                        )
+                        try bridge.saveResult(payload)
+                        self.keyboardPublishedResultID = result.id
+                        self.statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
+                    } catch {
+                        self.errorMessage = "Tastatur-Übergabe fehlgeschlagen: \(error.localizedDescription)"
+                    }
+                }
             } catch is CancellationError {
                 self.cleanupCancelledJob(job)
                 if self.activeJobGeneration == gen {

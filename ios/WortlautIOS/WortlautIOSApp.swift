@@ -7,18 +7,21 @@ struct WortlautIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
+            TabView(selection: $appState.selectedTab) {
                 IOSTranscribeView(appState: appState)
+                    .tag(0)
                     .tabItem {
                         Label("Transkribieren", systemImage: "waveform")
                     }
 
                 IOSVocabularyView(appState: appState)
+                    .tag(1)
                     .tabItem {
                         Label("Wörterbuch", systemImage: "text.book.closed")
                     }
 
                 IOSSettingsView(appState: appState)
+                    .tag(2)
                     .tabItem {
                         Label("Einstellungen", systemImage: "gearshape")
                     }
