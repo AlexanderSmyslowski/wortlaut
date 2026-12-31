@@ -6,6 +6,12 @@ final class WortlautAppDelegate: NSObject, NSApplicationDelegate {
     weak var state: AppState?
     private var replied = false
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Auch bei Start über `swift run WortlautMac` ohne .app-Bundle regulär im Vordergrund öffnen.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let state else { return .terminateNow }
         replied = false
@@ -39,6 +45,10 @@ struct WortlautApp: App {
                 .frame(minWidth: 760, minHeight: 520)
                 .onAppear {
                     appDelegate.state = state
+                    if let argPath = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }),
+                       FileManager.default.fileExists(atPath: argPath) {
+                        state.transcribeFile(at: URL(fileURLWithPath: argPath))
+                    }
                 }
         }
         .defaultSize(width: 880, height: 600)
