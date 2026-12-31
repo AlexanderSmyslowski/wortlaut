@@ -1,0 +1,228 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import WortlautCore
+
+struct TranscribeView: View {
+    @Bindable var state: AppState
+    @State private var isDropTargeted = false
+    @State private var copiedID: UUID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            headerBar
+
+            if !state.missingRequirements.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Voraussetzungen unvollständig")
+                        .font(.headline)
+                    ForEach(state.missingRequirements, id: \.self) { line in
+                        Text(line)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let error = state.errorMessage {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            dropZone
+
+            if !state.history.isEmpty {
+                Divider()
+                resultArea
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(24)
+        .frame(maxWidth: 920, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var headerBar: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text("Transkribieren")
+                .font(.title2.weight(.semibold))
+
+            Spacer()
+
+            Picker("Sprache", selection: $state.language) {
+                ForEach(TranscriptionLanguage.pickerCases) { lang in
+                    Text(lang.label).tag(lang)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(width: 170)
+
+            Picker("Format", selection: $state.outputFormat) {
+                ForEach(OutputFormat.allCases) { fmt in
+                    Text(fmt.label).tag(fmt)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(width: 190)
+        }
+    }
+
+    private var dropZone: some View {
+        VStack(spacing: 12) {
+            if state.isTranscribing {
+                ProgressView()
+                    .controlSize(.regular)
+                Text("Transkribiert \(state.activeFileName ?? "Aufnahme")…")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "arrow.down.doc")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("Audiodatei hier ablegen (M4A, MP3, WAV, MP4)")
+                    .font(.body)
+                Button("Audiodatei wählen…") {
+                    chooseAudioFile()
+                }
+                .keyboardShortcut("o", modifiers: .command)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 132)
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(
+                    isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.3),
+                    style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                )
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Ablagebereich für Audiodateien")
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
+    }
+
+    @ViewBuilder
+    private var resultArea: some View {
+        HStack(alignment: .top, spacing: 20) {
+            if state.history.count > 1 {
+                List(state.history, selection: $state.selectedResultID) { item in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.sourceName)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                        Text("\(item.detectedLanguage.uppercased()) · \(item.durationMs) ms")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.vertical, 2)
+                    .tag(item.id)
+                }
+                .listStyle(.plain)
+                .frame(width: 210)
+                .accessibilityLabel("Transkribierte Aufnahmen dieser Sitzung")
+            }
+
+            if let result = state.selectedResult {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(result.sourceName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(result.detectedLanguage.uppercased()) · \(result.durationMs) ms")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+
+                    ScrollView {
+                        Text(result.text)
+                            .textSelection(.enabled)
+                            .font(.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel("Erkannter Text")
+
+                    HStack(spacing: 12) {
+                        Button(copiedID == result.id ? "Kopiert" : "Text kopieren") {
+                            state.copyToPasteboard(result.text)
+                            copiedID = result.id
+                            let currentID = result.id
+                            Task {
+                                try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                if copiedID == currentID { copiedID = nil }
+                            }
+                        }
+                        .keyboardShortcut("c", modifiers: [.command, .shift])
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Als Datei sichern…") {
+                            saveResult(result)
+                        }
+                        .keyboardShortcut("s", modifiers: .command)
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func chooseAudioFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio, .mpeg4Movie, .quickTimeMovie]
+        if panel.runModal() == .OK, let url = panel.url {
+            state.transcribeFile(at: url)
+        }
+    }
+
+    private func saveResult(_ result: TranscriptionResult) {
+        let panel = NSSavePanel()
+        let baseName = URL(fileURLWithPath: result.sourceName).deletingPathExtension().lastPathComponent
+        panel.nameFieldStringValue = "\(baseName).\(result.format.fileExtension)"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try result.text.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                state.errorMessage = "Datei konnte nicht gesichert werden: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else {
+            return false
+        }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            Task { @MainActor in
+                state.transcribeFile(at: url)
+            }
+        }
+        return true
+    }
+}
