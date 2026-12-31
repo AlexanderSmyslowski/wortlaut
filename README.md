@@ -1,6 +1,6 @@
 # Wortlaut
 
-Quelloffene, 100 % lokale Diktier- und Transkriptions-App für Apple-Geräte – ohne Cloud, ohne Abo, ohne Fremd-Server.
+Quelloffene Diktier- und Transkriptions-App für Apple-Geräte: die eingebauten Standard-Engines arbeiten vollständig lokal ohne Fremd-Server und ohne Abo (iCloud Drive für Wörterbuch/Eingangsordner auf macOS ist optional).
 
 ![Wortlaut auf macOS](docs/wortlaut-macos.png)
 
@@ -17,7 +17,7 @@ Quelloffene, 100 % lokale Diktier- und Transkriptions-App für Apple-Geräte –
 
 1. **Stufe 1 (umgesetzt):** `WortlautCore` + `WortlautMac` auf Apple Silicon mit [`whisper.blood`](https://github.com/Heman10x-NGU/whisper.blood) (Multilingual / Deutsch, null Netzwerkzugriff), Wörterbuch, lokalem `/v1/audio/transcriptions`-Endpunkt und iCloud-Eingangsordner.
 2. **Stufe 2 (umgesetzt):** Native **iOS-App** (`WortlautIOS`) + **Share Extension** (`WortlautShareExtension`) mit strikt lokaler Apple-On-Device-Spracherkennung, App-Group-Übergabe und Build-Skript (`scripts/build-tinyasr-xcframework.sh`) für die optionale [TinyASR](https://github.com/dkaraush/tinyasr)-Engine (~35 MB, 75 Sprachen, Apache 2.0).
-3. **Stufe 3 (geplant):** Eigenständige Veröffentlichung von `WortlautCore` als einbindbares Swift-Package für fremde iOS- und macOS-Apps.
+3. **Stufe 3 (umgesetzt):** Eigenständige Einbindung von `WortlautCore` als Swift-Package (`WortlautTranscriber`, `AudioRecorder`, `Vocabulary`, `AppleSpeechEngine`, `WhisperBloodEngine`) für fremde iOS- und macOS-Apps – siehe [docs/SDK.md](docs/SDK.md) und [CHANGELOG.md](CHANGELOG.md).
 
 ## Voraussetzungen
 
@@ -44,6 +44,24 @@ xcodebuild -project ios/WortlautIOS.xcodeproj \
 # Optional: TinyASR-XCFramework (Stufe 2b, erfordert Rust)
 sh scripts/build-tinyasr-xcframework.sh
 ```
+
+## Als Swift-Package in eigene Apps einbinden
+
+```swift
+// Package.swift
+.package(url: "https://github.com/AlexanderSmyslowski/wortlaut.git", from: "0.2.0")
+```
+
+```swift
+import WortlautCore
+
+let transcriber = WortlautTranscriber.localDefault(
+    vocabulary: Vocabulary(rules: [VocabRule(canonical: "Wortlaut", aliases: ["Wort laut"])])
+)
+let result = try await transcriber.transcribeFile(at: audioURL, language: .german)
+```
+
+Ausführliche Beispiele (Live-Aufnahme, `Info.plist`-Hinweise, eigene Engine) stehen in [docs/SDK.md](docs/SDK.md).
 
 ## Lokale API für andere Apps (macOS)
 

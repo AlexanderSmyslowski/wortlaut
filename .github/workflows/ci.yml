@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-and-ios:
+    name: Swift Tests, WortlautMac & WortlautIOS
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Swift-Version anzeigen
+        run: swift --version && xcodebuild -version
+
+      - name: WortlautCore testen
+        run: swift test
+
+      - name: WortlautMac bauen
+        run: swift build
+
+      - name: WortlautIOS und Share Extension bauen (iOS Simulator)
+        run: |
+          xcodebuild -project ios/WortlautIOS.xcodeproj \
+            -scheme WortlautIOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath .build/ci-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            build
