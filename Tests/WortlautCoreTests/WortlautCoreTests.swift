@@ -34,6 +34,43 @@ func vocabularyPersistenceRoundtrip() throws {
     #expect(loaded == vocab)
 }
 
+@Test("VocabularyStore führt lokales und iCloud-Wörterbuch verlustfrei zusammen und bereinigt Duplikate")
+func vocabularyStoreMerge() {
+    let primary = Vocabulary(rules: [
+        VocabRule(canonical: "   ", aliases: ["leer"]),
+        VocabRule(canonical: "AgenturOS", aliases: ["Agenturos", "agenturos", "AgenturOS"]),
+        VocabRule(canonical: "agenturos", aliases: ["Agentur-OS"]),
+        VocabRule(canonical: "Wortlaut", aliases: ["Wort laut"]),
+    ])
+    let secondary = Vocabulary(rules: [
+        VocabRule(canonical: "", aliases: []),
+        VocabRule(canonical: "agenturos", aliases: ["Agenturos", "Agentur OS"]),
+        VocabRule(canonical: "EventOS", aliases: ["Event OS", "event os"]),
+    ])
+
+    let merged = VocabularyStore.merge(primary: primary, secondary: secondary)
+    #expect(merged.rules.count == 3)
+    let agentur = merged.rules.first { $0.canonical == "AgenturOS" }
+    // Case-insensitiv identisches "Agenturos" wird als redundant bereinigt; echte Varianten bleiben erhalten.
+    #expect(agentur?.aliases == ["Agentur-OS", "Agentur OS"])
+    let eventos = merged.rules.first { $0.canonical == "EventOS" }
+    #expect(eventos?.aliases == ["Event OS"])
+}
+
+@Test("AudioRecorder meldet Fehler beim Stoppen ohne laufende Aufnahme")
+@MainActor
+func audioRecorderStopWithoutStart() {
+    let rec = AudioRecorder()
+    #expect(!rec.isRecording)
+    #expect(rec.elapsedSeconds == 0)
+    #expect(throws: RecordingError.self) {
+        _ = try rec.stopRecording()
+    }
+    // Abbrechen ohne laufende Aufnahme bleibt sicher no-op
+    rec.cancelRecording()
+    #expect(!rec.isRecording)
+}
+
 @Test("Sprachcodes akzeptieren alle 99 Whisper-Codes und lehnen unbekannte ab")
 func languageCodesValidation() {
     #expect(TranscriptionLanguage.supportedISOCodes.count == 99)

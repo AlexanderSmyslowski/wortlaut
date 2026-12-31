@@ -62,6 +62,13 @@ struct IntegrationView: View {
 
                     Spacer()
 
+                    if state.isICloudDriveAvailable {
+                        Button("iCloud-Eingang verwenden") {
+                            state.useICloudInboxFolder()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
                     Button("Ordner wählen…") {
                         chooseWatchFolder()
                     }

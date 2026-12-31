@@ -8,8 +8,32 @@ struct VocabularyView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text("Wörterbuch")
-                .font(.title2.weight(.semibold))
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text("Wörterbuch")
+                    .font(.title2.weight(.semibold))
+
+                Spacer()
+
+                Picker("Speicherort", selection: Binding(
+                    get: { state.vocabularyLocation },
+                    set: { state.setVocabularyLocation($0) }
+                )) {
+                    ForEach(VocabularyLocation.allCases) { loc in
+                        Text(loc.label).tag(loc)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 260)
+            }
+
+            if let err = state.vocabularyErrorMessage {
+                Text(err)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
 
             if let loadErr = state.vocabularyLoadError {
                 VStack(alignment: .leading, spacing: 8) {

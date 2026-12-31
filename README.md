@@ -5,8 +5,8 @@ Quelloffene, 100 % lokale Diktier- und Transkriptions-App für Apple-Geräte –
 ![Wortlaut auf macOS](docs/wortlaut-macos.png)
 
 **Wortlaut** besteht aus zwei Bausteinen:
-- **`WortlautCore` (Swift Package):** Offline-Transkriptions-Schnittstelle, eigenes Wörterbuch (wortgrenzengenau, umlautsicher, JSON-Export für iCloud-Sync), ein rein lokaler OpenAI-kompatibler Endpunkt (`127.0.0.1`) und ein Ordner-Wächter für eingehende Sprachmemos.
-- **`WortlautMac` (native SwiftUI-App):** Ruhige Drag-&-Drop-Oberfläche für M4A/MP3/WAV/MP4, eigenes Wörterbuch, Ein/Aus-Schalter für die lokale API (für Tools wie T3 Code, Raycast oder Skripte) und automatische Transkription aus einem iCloud- oder lokalen Eingangsordner.
+- **`WortlautCore` (Swift Package):** Offline-Transkriptions-Schnittstelle, 16-kHz-PCM-Recorder (macOS & iOS), eigenes Wörterbuch (wortgrenzengenau, umlautsicher, lokal oder in iCloud Drive), ein rein lokaler OpenAI-kompatibler Endpunkt (`127.0.0.1`) und ein Ordner-Wächter für eingehende Sprachmemos.
+- **`WortlautMac` (native SwiftUI-App):** Live-Mikrofon-Aufnahme (`⌘R`), Drag & Drop für M4A/MP3/WAV/MP4, Menüleisten-Zugriff, eigenes Wörterbuch mit iCloud-Drive-Speicherort, Ein/Aus-Schalter für die lokale API (für Tools wie T3 Code, Raycast oder Skripte) und automatische Transkription aus einem iCloud- oder lokalen Eingangsordner.
 
 ## Ausbaustufen
 
@@ -26,6 +26,10 @@ Quelloffene, 100 % lokale Diktier- und Transkriptions-App für Apple-Geräte –
 ```sh
 swift test
 swift run WortlautMac
+
+# Eigenständiges macOS-App-Bundle bauen (dist/Wortlaut.app)
+sh scripts/build-app.sh
+open dist/Wortlaut.app
 ```
 
 ## Lokale API für andere Apps

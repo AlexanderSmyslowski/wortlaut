@@ -36,6 +36,8 @@ struct TranscribeView: View {
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
+            recordingBar
+
             dropZone
 
             if !state.history.isEmpty {
@@ -74,6 +76,53 @@ struct TranscribeView: View {
         }
     }
 
+    private var recordingBar: some View {
+        HStack(spacing: 12) {
+            if state.isRecording {
+                Button {
+                    state.stopAndTranscribeRecording()
+                } label: {
+                    Label("Aufnahme beenden", systemImage: "stop.fill")
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+
+                Text(state.formattedRecordingDuration)
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Aufnahmedauer \(state.formattedRecordingDuration)")
+
+                Button("Abbrechen") {
+                    state.cancelRecording()
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    state.startRecording()
+                } label: {
+                    Label(state.isStartingRecording ? "Startet Aufnahme…" : "Aufnahme starten", systemImage: "mic")
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .buttonStyle(.bordered)
+                .disabled(state.isTranscribing || state.isStartingRecording)
+            }
+
+            Spacer()
+
+            Toggle("Nach Aufnahme automatisch kopieren", isOn: Binding(
+                get: { state.autoCopyRecording },
+                set: { state.setAutoCopyRecording($0) }
+            ))
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private var dropZone: some View {
         VStack(spacing: 12) {
             if state.isTranscribing {
@@ -95,10 +144,11 @@ struct TranscribeView: View {
                 .keyboardShortcut("o", modifiers: .command)
                 .buttonStyle(.bordered)
                 .controlSize(.large)
+                .disabled(state.isRecording)
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 132)
+        .frame(minHeight: 120)
         .padding(16)
         .background(
             RoundedRectangle(cornerRadius: 10)
@@ -160,22 +210,37 @@ struct TranscribeView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .frame(maxWidth: .infinity, minHeight: 140)
                     .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityLabel("Erkannter Text")
 
                     HStack(spacing: 12) {
-                        Button(copiedID == result.id ? "Kopiert" : "Text kopieren") {
-                            state.copyToPasteboard(result.text)
-                            copiedID = result.id
-                            let currentID = result.id
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_800_000_000)
-                                if copiedID == currentID { copiedID = nil }
+                        let isCopied = copiedID == result.id || state.lastAutoCopiedID == result.id
+                        if state.isRecording {
+                            Button(isCopied ? "Kopiert" : "Text kopieren") {
+                                state.copyToPasteboard(result.text)
+                                copiedID = result.id
+                                let currentID = result.id
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    if copiedID == currentID { copiedID = nil }
+                                }
                             }
+                            .keyboardShortcut("c", modifiers: [.command, .shift])
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button(isCopied ? "Kopiert" : "Text kopieren") {
+                                state.copyToPasteboard(result.text)
+                                copiedID = result.id
+                                let currentID = result.id
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                                    if copiedID == currentID { copiedID = nil }
+                                }
+                            }
+                            .keyboardShortcut("c", modifiers: [.command, .shift])
+                            .buttonStyle(.borderedProminent)
                         }
-                        .keyboardShortcut("c", modifiers: [.command, .shift])
-                        .buttonStyle(.borderedProminent)
 
                         Button("Als Datei sichern…") {
                             saveResult(result)
@@ -214,13 +279,15 @@ struct TranscribeView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: URL.self) }) else {
-            return false
-        }
-        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-            guard let url else { return }
-            Task { @MainActor in
-                state.transcribeFile(at: url)
+        guard !state.isRecording, !state.isStartingRecording else { return false }
+        let urlProviders = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !urlProviders.isEmpty else { return false }
+        for provider in urlProviders {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in
+                    state.transcribeFile(at: url)
+                }
             }
         }
         return true

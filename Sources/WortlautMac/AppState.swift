@@ -27,6 +27,14 @@ final class AppState {
     var outputFormat: OutputFormat = .text
     var translateToEnglish: Bool = false
 
+    // Live-Aufnahme
+    var isRecording: Bool = false
+    var isStartingRecording: Bool = false
+    var recordingSeconds: Int = 0
+    var autoCopyRecording: Bool = true
+    var lastAutoCopiedID: UUID?
+
+    // Transkription
     var isTranscribing: Bool = false
     var activeFileName: String?
     var errorMessage: String?
@@ -34,8 +42,12 @@ final class AppState {
     var history: [TranscriptionResult] = []
     var selectedResultID: UUID?
 
+    // Wörterbuch (lokal oder iCloud Drive)
+    var vocabularyLocation: VocabularyLocation = .local
+    var vocabularyURL: URL
     var vocabulary: Vocabulary = Vocabulary()
     var vocabularyLoadError: String?
+    var vocabularyErrorMessage: String?
     var lastRemovedRule: VocabRule?
 
     // Lokale API (127.0.0.1)
@@ -53,7 +65,12 @@ final class AppState {
     private var watchTransitionTask: Task<Void, Never>?
 
     let engine: WhisperBloodEngine
-    let vocabularyURL: URL
+    private let recorder = AudioRecorder()
+    private var recordingStartTask: Task<Void, Never>?
+    private var recordingTimerTask: Task<Void, Never>?
+    private var autoCopyResetTask: Task<Void, Never>?
+    private var activeTranscriptionTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingQueue: [(url: URL, removeParent: Bool, autoCopy: Bool)] = []
     private var apiServer: LocalAPIServer?
     private var folderWatcher: FolderWatcher?
 
@@ -64,6 +81,16 @@ final class AppState {
 
     var apiEndpointURLString: String {
         "http://127.0.0.1:\(apiPort)/v1/audio/transcriptions"
+    }
+
+    var isICloudDriveAvailable: Bool {
+        VocabularyStore.isICloudDriveAvailable()
+    }
+
+    var formattedRecordingDuration: String {
+        let mins = recordingSeconds / 60
+        let secs = recordingSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
     }
 
     var missingRequirements: [String] {
@@ -82,111 +109,312 @@ final class AppState {
 
     init(engine: WhisperBloodEngine = WhisperBloodEngine()) {
         self.engine = engine
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
-        self.vocabularyURL = appSupport
-            .appendingPathComponent("Wortlaut", isDirectory: true)
-            .appendingPathComponent("vocabulary.json")
-
-        reloadVocabulary()
 
         let defaults = UserDefaults.standard
+        if defaults.object(forKey: "wortlaut.autoCopyRecording") != nil {
+            self.autoCopyRecording = defaults.bool(forKey: "wortlaut.autoCopyRecording")
+        }
+
+        let savedLoc = defaults.string(forKey: "wortlaut.vocabularyLocation")
+            .flatMap(VocabularyLocation.init(rawValue:)) ?? .local
+
+        self.vocabularyLocation = savedLoc
+        if let resolvedURL = try? VocabularyStore.url(for: savedLoc) {
+            self.vocabularyURL = resolvedURL
+            reloadVocabulary()
+        } else {
+            // Kein stilles Zurückfallen auf lokal – Speichern bleibt gesperrt, bis iCloud Drive verfügbar ist oder bewusst gewechselt wird.
+            self.vocabularyURL = VocabularyStore.localURL()
+            self.vocabularyLoadError = "Ihr gespeichertes iCloud-Drive-Wörterbuch ist derzeit nicht erreichbar. Speichern ist gesperrt, bis iCloud Drive wieder verfügbar ist oder Sie bewusst auf „Nur auf diesem Gerät“ wechseln."
+        }
+
         if let savedFolder = defaults.string(forKey: "wortlaut.watchFolderPath") {
             self.watchFolderPath = savedFolder
         }
     }
 
-    func reloadVocabulary() {
-        do {
-            self.vocabulary = try Vocabulary.load(from: vocabularyURL)
-            self.vocabularyLoadError = nil
-        } catch {
-            // Speichern bleibt gesperrt, damit eine beschädigte Datei niemals still überschrieben wird.
-            self.vocabularyLoadError = "Bestehendes Wörterbuch konnte nicht geladen werden (\(error.localizedDescription)). Speichern ist gesperrt, bis die Datei geprüft oder neu angelegt wird."
+    func setAutoCopyRecording(_ value: Bool) {
+        autoCopyRecording = value
+        UserDefaults.standard.set(value, forKey: "wortlaut.autoCopyRecording")
+    }
+
+    // MARK: - Live-Mikrofon-Aufnahme
+
+    func toggleRecording() {
+        if isRecording {
+            stopAndTranscribeRecording()
+        } else if !isStartingRecording {
+            startRecording()
         }
     }
 
-    func resetCorruptVocabulary() {
-        do {
-            if FileManager.default.fileExists(atPath: vocabularyURL.path) {
-                let backupURL = vocabularyURL.deletingPathExtension()
-                    .appendingPathExtension("sicherung-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6)).json")
-                try FileManager.default.copyItem(at: vocabularyURL, to: backupURL)
+    func startRecording() {
+        guard !isRecording, !isStartingRecording, !isTranscribing else { return }
+        errorMessage = nil
+        isStartingRecording = true
+
+        recordingStartTask?.cancel()
+        recordingStartTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isStartingRecording = false }
+            do {
+                _ = try await self.recorder.startRecording()
+                guard !Task.isCancelled else {
+                    self.recorder.cancelRecording()
+                    return
+                }
+                self.isRecording = true
+                self.recordingSeconds = 0
+                self.startRecordingTimer()
+            } catch is CancellationError {
+                self.isRecording = false
+            } catch {
+                self.isRecording = false
+                self.errorMessage = error.localizedDescription
             }
-            vocabulary = Vocabulary()
-            vocabularyLoadError = nil
-            persistVocabulary()
+        }
+    }
+
+    func stopAndTranscribeRecording() {
+        guard isRecording else { return }
+        stopRecordingTimer()
+        isRecording = false
+        recordingSeconds = 0
+
+        do {
+            let wavURL = try recorder.stopRecording()
+            enqueueFile(wavURL, removeParentAfterward: true, autoCopyResult: autoCopyRecording)
         } catch {
-            vocabularyLoadError = "Sicherung der bestehenden Datei fehlgeschlagen (\(error.localizedDescription)). Das Wörterbuch wurde nicht überschrieben."
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cancelRecording() {
+        recordingStartTask?.cancel()
+        recordingStartTask = nil
+        isStartingRecording = false
+        stopRecordingTimer()
+        recorder.cancelRecording()
+        isRecording = false
+        recordingSeconds = 0
+    }
+
+    private func startRecordingTimer() {
+        recordingTimerTask?.cancel()
+        recordingTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self, self.isRecording else { break }
+                self.recordingSeconds = Int(self.recorder.elapsedSeconds)
+            }
+        }
+    }
+
+    private func stopRecordingTimer() {
+        recordingTimerTask?.cancel()
+        recordingTimerTask = nil
+    }
+
+    // MARK: - Transkription (geordnete Warteschlange)
+
+    func enqueueFiles(_ urls: [URL]) {
+        let valid = urls.filter { $0.isFileURL }
+        for url in valid {
+            enqueueFile(url, removeParentAfterward: false, autoCopyResult: false)
         }
     }
 
     func transcribeFile(at url: URL) {
+        enqueueFile(url, removeParentAfterward: false, autoCopyResult: false)
+    }
+
+    private func enqueueFile(_ url: URL, removeParentAfterward: Bool, autoCopyResult: Bool) {
+        pendingQueue.append((url, removeParentAfterward, autoCopyResult))
+        if !isTranscribing {
+            processNextQueuedFile()
+        }
+    }
+
+    private func processNextQueuedFile() {
+        guard !isTranscribing, !pendingQueue.isEmpty else { return }
+        let next = pendingQueue.removeFirst()
+
         errorMessage = nil
         isTranscribing = true
-        activeFileName = url.lastPathComponent
+        activeFileName = next.url.lastPathComponent
 
         let req = TranscriptionRequest(
-            audioURL: url,
+            audioURL: next.url,
             language: language,
             format: outputFormat,
             translateToEnglish: translateToEnglish
         )
         let currentVocab = vocabulary
         let engine = self.engine
+        let taskID = UUID()
 
-        Task {
+        let task = Task { [weak self] in
+            defer {
+                if next.removeParent {
+                    try? FileManager.default.removeItem(at: next.url.deletingLastPathComponent())
+                }
+            }
             do {
                 let result = try await engine.transcribe(req, vocabulary: currentVocab)
+                guard !Task.isCancelled, let self else { return }
+                self.activeTranscriptionTasks.removeValue(forKey: taskID)
                 self.history.insert(result, at: 0)
                 self.selectedResultID = result.id
                 self.isTranscribing = false
                 self.activeFileName = nil
+                if next.autoCopy {
+                    self.copyToPasteboard(result.text)
+                    self.markAutoCopied(result.id)
+                }
+                self.processNextQueuedFile()
+            } catch is CancellationError {
+                guard let self else { return }
+                self.activeTranscriptionTasks.removeValue(forKey: taskID)
+                self.isTranscribing = false
+                self.activeFileName = nil
             } catch {
+                guard let self else { return }
+                self.activeTranscriptionTasks.removeValue(forKey: taskID)
                 self.errorMessage = error.localizedDescription
                 self.isTranscribing = false
                 self.activeFileName = nil
+                self.processNextQueuedFile()
             }
+        }
+        activeTranscriptionTasks[taskID] = task
+    }
+
+    private func markAutoCopied(_ id: UUID) {
+        lastAutoCopiedID = id
+        autoCopyResetTask?.cancel()
+        autoCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.lastAutoCopiedID == id {
+                self.lastAutoCopiedID = nil
+            }
+        }
+    }
+
+    // MARK: - Wörterbuch (lokal / iCloud Drive)
+
+    func reloadVocabulary() {
+        vocabularyErrorMessage = nil
+        do {
+            let resolvedURL = try VocabularyStore.url(for: vocabularyLocation)
+            self.vocabularyURL = resolvedURL
+            self.vocabulary = try Vocabulary.load(from: resolvedURL)
+            self.vocabularyLoadError = nil
+        } catch {
+            self.vocabularyLoadError = "Bestehendes Wörterbuch konnte nicht geladen werden (\(error.localizedDescription)). Speichern ist gesperrt, bis die Datei geprüft oder neu angelegt wird."
+        }
+    }
+
+    func setVocabularyLocation(_ newLocation: VocabularyLocation) {
+        guard newLocation != vocabularyLocation else { return }
+        vocabularyErrorMessage = nil
+
+        do {
+            let targetURL = try VocabularyStore.url(for: newLocation)
+            let existingTarget = try Vocabulary.load(from: targetURL)
+            // Nur zusammenführen, wenn aktuelles Wörterbuch fehlerfrei geladen war; sonst Ziel-Wörterbuch sauber laden.
+            let nextVocab: Vocabulary
+            if vocabularyLoadError == nil {
+                nextVocab = VocabularyStore.merge(primary: existingTarget, secondary: vocabulary)
+                try nextVocab.save(to: targetURL)
+            } else {
+                nextVocab = existingTarget
+            }
+
+            vocabularyLocation = newLocation
+            vocabularyURL = targetURL
+            vocabulary = nextVocab
+            vocabularyLoadError = nil
+            lastRemovedRule = nil
+            UserDefaults.standard.set(newLocation.rawValue, forKey: "wortlaut.vocabularyLocation")
+        } catch {
+            vocabularyErrorMessage = "Speicherort konnte nicht gewechselt werden: \(error.localizedDescription)"
+        }
+    }
+
+    func resetCorruptVocabulary() {
+        vocabularyErrorMessage = nil
+        do {
+            let resolvedURL = try VocabularyStore.url(for: vocabularyLocation)
+            if FileManager.default.fileExists(atPath: resolvedURL.path) {
+                let backupURL = resolvedURL.deletingPathExtension()
+                    .appendingPathExtension("sicherung-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6)).json")
+                try FileManager.default.copyItem(at: resolvedURL, to: backupURL)
+            }
+            let empty = Vocabulary()
+            try empty.save(to: resolvedURL)
+            vocabularyURL = resolvedURL
+            vocabulary = empty
+            vocabularyLoadError = nil
+            lastRemovedRule = nil
+        } catch {
+            vocabularyLoadError = "Sicherung der bestehenden Datei fehlgeschlagen (\(error.localizedDescription)). Das Wörterbuch wurde nicht überschrieben."
         }
     }
 
     func addRule(canonical: String, aliasesRaw: String) {
         guard vocabularyLoadError == nil else { return }
+        vocabularyErrorMessage = nil
         let trimmed = canonical.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let aliases = aliasesRaw
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        vocabulary.rules.append(VocabRule(canonical: trimmed, aliases: aliases))
-        lastRemovedRule = nil
-        persistVocabulary()
+
+        var next = vocabulary
+        next.rules.append(VocabRule(canonical: trimmed, aliases: aliases))
+        do {
+            try next.save(to: vocabularyURL)
+            vocabulary = next
+            lastRemovedRule = nil
+        } catch {
+            vocabularyErrorMessage = "Begriff konnte nicht gespeichert werden: \(error.localizedDescription)"
+        }
     }
 
     func removeRule(id: UUID) {
         guard vocabularyLoadError == nil else { return }
-        if let removed = vocabulary.rules.first(where: { $0.id == id }) {
+        vocabularyErrorMessage = nil
+        guard let removed = vocabulary.rules.first(where: { $0.id == id }) else { return }
+
+        var next = vocabulary
+        next.rules.removeAll { $0.id == id }
+        do {
+            try next.save(to: vocabularyURL)
+            vocabulary = next
             lastRemovedRule = removed
+        } catch {
+            vocabularyErrorMessage = "Begriff konnte nicht entfernt werden: \(error.localizedDescription)"
         }
-        vocabulary.rules.removeAll { $0.id == id }
-        persistVocabulary()
     }
 
     func undoLastRemove() {
         guard vocabularyLoadError == nil, let rule = lastRemovedRule else { return }
-        vocabulary.rules.append(rule)
-        lastRemovedRule = nil
-        persistVocabulary()
-    }
+        vocabularyErrorMessage = nil
 
-    private func persistVocabulary() {
-        guard vocabularyLoadError == nil else { return }
+        var next = vocabulary
+        next.rules.append(rule)
         do {
-            try vocabulary.save(to: vocabularyURL)
+            try next.save(to: vocabularyURL)
+            vocabulary = next
+            lastRemovedRule = nil
         } catch {
-            errorMessage = "Wörterbuch konnte nicht gespeichert werden: \(error.localizedDescription)"
+            vocabularyErrorMessage = "Rückgängig konnte nicht gespeichert werden: \(error.localizedDescription)"
         }
     }
+
+    // MARK: - Lokale API & Eingangsordner
 
     func setAPIEnabled(_ enabled: Bool) {
         apiStatusError = nil
@@ -239,6 +467,17 @@ final class AppState {
                     await server?.stop()
                 }
             }
+        }
+    }
+
+    func useICloudInboxFolder() {
+        watchStatusError = nil
+        do {
+            let inbox = try VocabularyStore.iCloudInboxURL()
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            setWatchFolder(inbox)
+        } catch {
+            watchStatusError = "iCloud-Eingangsordner konnte nicht angelegt werden: \(error.localizedDescription)"
         }
     }
 
@@ -327,6 +566,25 @@ final class AppState {
     }
 
     func shutdownAndWait() async {
+        cancelRecording()
+        autoCopyResetTask?.cancel()
+        autoCopyResetTask = nil
+
+        // Wartende temporäre Aufnahmen sauber bereinigen, bevor abgebrochen wird.
+        for item in pendingQueue where item.removeParent {
+            try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent())
+        }
+        pendingQueue.removeAll()
+
+        let runningTranscriptions = Array(activeTranscriptionTasks.values)
+        for task in runningTranscriptions {
+            task.cancel()
+        }
+        for task in runningTranscriptions {
+            await task.value
+        }
+        activeTranscriptionTasks.removeAll()
+
         apiToggleGeneration &+= 1
         watchToggleGeneration &+= 1
         apiEnabled = false
