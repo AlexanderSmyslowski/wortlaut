@@ -21,7 +21,9 @@ Quelloffene Diktier- und Transkriptions-App für Apple-Geräte: die eingebauten 
 
 ## Voraussetzungen
 
-- **macOS (`WortlautMac`):** Apple Silicon Mac, macOS 15+, Xcode / Swift 6, `whisper_blood` unter `~/.local/bin/whisper_blood`, Sprachmodell `ggml-small.bin` unter `~/.local/share/whisper-blood/models/ggml-small.bin`, `ffmpeg` (`brew install ffmpeg`).
+- **macOS (`WortlautMac`):** Apple Silicon Mac, macOS 15+, Xcode / Swift 6, `ffmpeg` (`brew install ffmpeg`) sowie mindestens eine lokale Blood-Engine:
+  - Standard: `whisper_blood` (`~/.local/bin/whisper_blood`) + `ggml-small.bin` (`~/.local/share/whisper-blood/models/ggml-small.bin`)
+  - Optional: [`transcribe.blood`](https://github.com/chocochu/transcribe.blood) (`brew install chocochu/tap/transcribe-blood && transcribe models pull cohere-nano` für Cohere Transcribe 2 Nano / Parakeet Ultra, umschaltbar unter **Integration → Offline-Motor**)
 - **iOS (`WortlautIOS`):** Xcode 16+, iOS 18+, für physische iPhones ein eigenes Apple-Entwicklerteam + App Group `group.de.commcats.wortlaut` (für den iOS-Simulator genügt Xcode ohne Signatur).
 
 ## Bauen & Testen

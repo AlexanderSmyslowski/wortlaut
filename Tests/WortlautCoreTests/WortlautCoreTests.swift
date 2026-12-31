@@ -546,4 +546,155 @@ func liveWhisperBloodGermanE2E() async throws {
     #expect(text.contains("Heidelberg"))
     #expect(text.contains("offline"))
 }
+
+@Test("TranscribeBloodEngine nutzt strikten lokalen .gguf-Pfad, wendet Wörterbuch an und lehnt SRT/Übersetzung/Symlinks ab")
+func transcribeBloodEngineOfflineGuardsAndInvocation() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-tb-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    // Fake-ffmpeg (schreibt gültige Dummy-WAV) und Fake-transcribe (prüft exakte CLI-Argumente)
+    let fakeFfmpeg = tmpDir.appendingPathComponent("fake-ffmpeg.sh")
+    try """
+    #!/bin/sh
+    out=""
+    for arg in "$@"; do out="$arg"; done
+    printf 'RIFF0000WAVEfmt ' > "$out"
+    """.write(to: fakeFfmpeg, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeFfmpeg.path)
+
+    let argsLog = tmpDir.appendingPathComponent("argv.txt")
+    let fakeTranscribe = tmpDir.appendingPathComponent("fake-transcribe.sh")
+    try """
+    #!/bin/sh
+    printf '%s\\n' "$@" > "\(argsLog.path)"
+    echo "Hallo aus Wort laut mit Cohere"
+    """.write(to: fakeTranscribe, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeTranscribe.path)
+
+    let modelFile = tmpDir.appendingPathComponent("cohere-nano.gguf")
+    try Data("GGUF".utf8).write(to: modelFile)
+    let audioFile = tmpDir.appendingPathComponent("memo.wav")
+    try Data("FAKEWAV".utf8).write(to: audioFile)
+
+    let engine = TranscribeBloodEngine(
+        binaryURL: fakeTranscribe,
+        modelURL: modelFile,
+        ffmpegURL: fakeFfmpeg
+    )
+    let vocab = Vocabulary(rules: [
+        VocabRule(canonical: "Wortlaut", aliases: ["Wort laut"]),
+    ])
+
+    // 1. Regulärer Aufruf: exakt -m <lokaler .gguf-Pfad> -l de <16k.wav> + Wörterbuch
+    let res = try await engine.transcribe(
+        TranscriptionRequest(audioURL: audioFile, language: .german, format: .text),
+        vocabulary: vocab
+    )
+    #expect(res.text == "Hallo aus Wortlaut mit Cohere")
+    #expect(res.detectedLanguage == "de")
+    let recordedArgs = try String(contentsOf: argsLog, encoding: .utf8)
+        .split(separator: "\n")
+        .map(String.init)
+    #expect(recordedArgs.count == 5)
+    #expect(recordedArgs[0] == "-m")
+    #expect(recordedArgs[1] == modelFile.standardizedFileURL.path)
+    #expect(recordedArgs[2] == "-l")
+    #expect(recordedArgs[3] == "de")
+    #expect(recordedArgs[4].hasSuffix("input_16k.wav"))
+
+    // 2. SRT und Übersetzung werden klar abgelehnt
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribe(
+            TranscriptionRequest(audioURL: audioFile, language: .german, format: .srt),
+            vocabulary: vocab
+        )
+    }
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribe(
+            TranscriptionRequest(audioURL: audioFile, language: .german, format: .text, translateToEnglish: true),
+            vocabulary: vocab
+        )
+    }
+
+    // 3. Symlink als Modell oder Nicht-.gguf-Datei werden strikt abgelehnt
+    let symlinkModel = tmpDir.appendingPathComponent("link.gguf")
+    try FileManager.default.createSymbolicLink(at: symlinkModel, withDestinationURL: modelFile)
+    let symlinkEngine = TranscribeBloodEngine(
+        binaryURL: fakeTranscribe,
+        modelURL: symlinkModel,
+        ffmpegURL: fakeFfmpeg
+    )
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await symlinkEngine.transcribe(
+            TranscriptionRequest(audioURL: audioFile, language: .german, format: .text),
+            vocabulary: vocab
+        )
+    }
+
+    let wrongExtModel = tmpDir.appendingPathComponent("cohere-nano.bin")
+    try Data("BIN".utf8).write(to: wrongExtModel)
+    let wrongExtEngine = TranscribeBloodEngine(
+        binaryURL: fakeTranscribe,
+        modelURL: wrongExtModel,
+        ffmpegURL: fakeFfmpeg
+    )
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await wrongExtEngine.transcribe(
+            TranscriptionRequest(audioURL: audioFile, language: .german, format: .text),
+            vocabulary: vocab
+        )
+    }
+
+    // 4. Standard-Cachepfad zeigt auf .../transcribe.blood/models/
+    #expect(TranscribeBloodEngine.defaultCacheDirectoryURL().path.hasSuffix("Library/Application Support/transcribe.blood/models"))
+    #expect(TranscribeBloodEngine.defaultModelURL(for: .cohereNano).path.contains("transcribe.blood/models/"))
+
+    // 5. Abbruch beim Warten im GPUJobGate bricht sofort ab, ohne auf laufenden Auftrag zu warten
+    let gate = GPUJobGate()
+    let holder = Task {
+        try await gate.withPermit {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            return "done"
+        }
+    }
+    try await Task.sleep(nanoseconds: 50_000_000)
+
+    let waitStart = Date()
+    let waiter = Task {
+        try await gate.withPermit { "should-not-run" }
+    }
+    try await Task.sleep(nanoseconds: 50_000_000)
+    waiter.cancel()
+    await #expect(throws: CancellationError.self) {
+        _ = try await waiter.value
+    }
+    #expect(Date().timeIntervalSince(waitStart) < 1.0)
+    holder.cancel()
+
+    // 6. Symlink-Tausch während der Laufzeit (nach erstem Check, im Gate vor Ausführung) wird abgefangen
+    let swapModel = tmpDir.appendingPathComponent("swap-target.gguf")
+    try Data("GGUF".utf8).write(to: swapModel)
+    let swapFfmpeg = tmpDir.appendingPathComponent("swap-ffmpeg.sh")
+    try """
+    #!/bin/sh
+    out=""
+    for arg in "$@"; do out="$arg"; done
+    printf 'RIFF0000WAVEfmt ' > "$out"
+    ln -sf "\(modelFile.path)" "\(swapModel.path)"
+    """.write(to: swapFfmpeg, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swapFfmpeg.path)
+    let swapEngine = TranscribeBloodEngine(
+        binaryURL: fakeTranscribe,
+        modelURL: swapModel,
+        ffmpegURL: swapFfmpeg
+    )
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await swapEngine.transcribe(
+            TranscriptionRequest(audioURL: audioFile, language: .german, format: .text),
+            vocabulary: vocab
+        )
+    }
+}
 #endif

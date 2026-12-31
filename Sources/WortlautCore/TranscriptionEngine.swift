@@ -132,6 +132,7 @@ public enum TranscriptionError: LocalizedError, Sendable {
     case speechPermissionDenied
     case onDeviceRecognitionUnavailable(String)
     case unsupportedTranslation
+    case unsupportedFormat(String)
     case engineFailed(String)
     case timedOut(tool: String, seconds: Int)
     case processFailed(tool: String, code: Int32, stderr: String)
@@ -154,7 +155,9 @@ public enum TranscriptionError: LocalizedError, Sendable {
         case .onDeviceRecognitionUnavailable(let locale):
             return "Offline-Spracherkennung ist für \(locale) auf diesem Gerät nicht verfügbar. Bitte laden Sie die Offline-Sprache in den iOS-Einstellungen herunter."
         case .unsupportedTranslation:
-            return "Übersetzung ins Englische wird von der Apple-On-Device-Erkennung nicht unterstützt."
+            return "Übersetzung ins Englische wird von der gewählten Offline-Engine nicht unterstützt."
+        case .unsupportedFormat(let detail):
+            return detail
         case .engineFailed(let detail):
             return "Transkription fehlgeschlagen: \(detail)"
         case .timedOut(let tool, let seconds):
@@ -180,26 +183,52 @@ import Darwin
 /// Serialisiert GPU-Transkriptionen auf genau einen aktiven Auftrag, damit Oberfläche, API und Ordner-Wächter
 /// niemals gleichzeitig um GPU-Speicher konkurrieren.
 actor GPUJobGate {
+    static let shared = GPUJobGate()
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Error>] = []
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
+    private var cancelledBeforeEnqueue: Set<UUID> = []
 
     func withPermit<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         if busy {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                waiters.append(cont)
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if cancelledBeforeEnqueue.remove(waiterID) != nil || Task.isCancelled {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    if !busy {
+                        busy = true
+                        cont.resume()
+                        return
+                    }
+                    waiters.append((waiterID, cont))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
             }
+        } else {
+            busy = true
         }
-        busy = true
         defer { release() }
         try Task.checkCancellation()
         return try await operation()
     }
 
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: idx)
+            waiter.cont.resume(throwing: CancellationError())
+        } else {
+            cancelledBeforeEnqueue.insert(id)
+        }
+    }
+
     private func release() {
         if !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.resume()
+            next.cont.resume()
         } else {
             busy = false
         }
@@ -228,7 +257,7 @@ public struct WhisperBloodEngine: TranscriptionEngine, Sendable {
         self.modelURL = modelURL
         self.ffmpegURL = ffmpegURL
         self.timeoutSeconds = max(10, timeoutSeconds)
-        self.gpuGate = GPUJobGate()
+        self.gpuGate = GPUJobGate.shared
     }
 
     public static func defaultBinaryURL() -> URL {
@@ -283,7 +312,7 @@ public struct WhisperBloodEngine: TranscriptionEngine, Sendable {
 
             // Strikte Offline-Absicherung für ffmpeg: nur lokales file:-Protokoll, keine Netzwerk- oder Playlist-URLs.
             let localInput = "file:\(request.audioURL.standardizedFileURL.path)"
-            _ = try await runProcess(
+            _ = try await runLocalSubprocess(
                 executable: ffmpegURL,
                 arguments: [
                     "-hide_banner", "-loglevel", "error", "-y",
@@ -311,7 +340,7 @@ public struct WhisperBloodEngine: TranscriptionEngine, Sendable {
             }
             args.append("--stats")
 
-            let output = try await runProcess(
+            let output = try await runLocalSubprocess(
                 executable: binaryURL,
                 arguments: args,
                 toolName: "whisper_blood",
@@ -354,13 +383,15 @@ public struct WhisperBloodEngine: TranscriptionEngine, Sendable {
         let code = tail.prefix { $0.isLetter }
         return code.isEmpty ? nil : String(code)
     }
+}
 
-    private func runProcess(
-        executable: URL,
-        arguments: [String],
-        toolName: String,
-        timeoutSeconds: Int
-    ) async throws -> (stdout: String, stderr: String) {
+/// Führt ein lokales CLI-Programm mit Zeitlimit, Abbruchbehandlung und gezielter SIGTERM→SIGKILL-Eskalation aus.
+func runLocalSubprocess(
+    executable: URL,
+    arguments: [String],
+    toolName: String,
+    timeoutSeconds: Int
+) async throws -> (stdout: String, stderr: String) {
         final class ProcessBox: @unchecked Sendable {
             private let lock = NSLock()
             private var proc: Process?
@@ -484,6 +515,5 @@ public struct WhisperBloodEngine: TranscriptionEngine, Sendable {
         } onCancel: {
             box.markCancelled()
         }
-    }
 }
 #endif

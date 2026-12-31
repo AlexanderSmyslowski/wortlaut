@@ -85,13 +85,43 @@ struct IntegrationView: View {
             Divider()
 
             // 3. Lokaler Offline-Motor
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Offline-Motor")
                     .font(.headline)
-                Text("Programm: \(state.engine.binaryURL.path)")
+
+                Picker("Engine", selection: Binding(
+                    get: { state.engineBackend },
+                    set: { state.setEngineBackend($0) }
+                )) {
+                    ForEach(AppState.EngineBackend.allCases) { backend in
+                        Text(backend.label).tag(backend)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(maxWidth: 380, alignment: .leading)
+
+                if state.engineBackend == .transcribeBlood {
+                    Picker("Modell", selection: Binding(
+                        get: { state.transcribeModelPreset },
+                        set: { state.setTranscribeModelPreset($0) }
+                    )) {
+                        ForEach(TranscribeBloodModelPreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 380, alignment: .leading)
+
+                    Text("Installation: brew install chocochu/tap/transcribe-blood && transcribe models pull \(state.transcribeModelPreset.rawValue)")
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("Programm: \(state.activeBinaryURL.path)")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
-                Text("Modell: \(state.engine.modelURL.path)")
+                Text("Modell: \(state.activeModelURL.path)")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
                 Text("Wörterbuch: \(state.vocabularyURL.path)")

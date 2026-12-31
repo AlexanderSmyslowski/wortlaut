@@ -6,6 +6,42 @@ import WortlautCore
 @MainActor
 @Observable
 final class AppState {
+    enum EngineBackend: String, CaseIterable, Identifiable {
+        case whisperBlood = "whisper_blood"
+        case transcribeBlood = "transcribe_blood"
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .whisperBlood: return "whisper.blood (Whisper Multilingual)"
+            case .transcribeBlood: return "transcribe.blood (Cohere / Parakeet)"
+            }
+        }
+    }
+
+    private final class SwitchableMacEngine: TranscriptionEngine, @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: any TranscriptionEngine
+
+        init(_ initial: any TranscriptionEngine) {
+            self.current = initial
+        }
+
+        func set(_ next: any TranscriptionEngine) {
+            lock.withLock { current = next }
+        }
+
+        private func snapshot() -> any TranscriptionEngine {
+            lock.withLock { current }
+        }
+
+        func transcribe(_ request: TranscriptionRequest, vocabulary: Vocabulary) async throws -> TranscriptionResult {
+            let engine = snapshot()
+            return try await engine.transcribe(request, vocabulary: vocabulary)
+        }
+    }
+
     enum Section: String, CaseIterable, Identifiable {
         case transcribe = "Transkribieren"
         case vocabulary = "Wörterbuch"
@@ -64,7 +100,12 @@ final class AppState {
     private var watchToggleGeneration: UInt64 = 0
     private var watchTransitionTask: Task<Void, Never>?
 
-    let engine: WhisperBloodEngine
+    // Offline-Engine-Auswahl (whisper.blood oder transcribe.blood)
+    var engineBackend: EngineBackend = .whisperBlood
+    var transcribeModelPreset: TranscribeBloodModelPreset = .cohereNano
+
+    private let whisperEngine: WhisperBloodEngine
+    private let activeEngineProxy: SwitchableMacEngine
     private let recorder = AudioRecorder()
     private var recordingStartTask: Task<Void, Never>?
     private var recordingTimerTask: Task<Void, Never>?
@@ -93,24 +134,52 @@ final class AppState {
         return String(format: "%02d:%02d", mins, secs)
     }
 
+    var activeBinaryURL: URL {
+        switch engineBackend {
+        case .whisperBlood: return whisperEngine.binaryURL
+        case .transcribeBlood: return currentTranscribeEngine().binaryURL
+        }
+    }
+
+    var activeModelURL: URL {
+        switch engineBackend {
+        case .whisperBlood: return whisperEngine.modelURL
+        case .transcribeBlood: return currentTranscribeEngine().modelURL
+        }
+    }
+
     var missingRequirements: [String] {
         var missing: [String] = []
-        if !FileManager.default.isExecutableFile(atPath: engine.binaryURL.path) {
-            missing.append("Transkriptions-Programm fehlt unter \(engine.binaryURL.path)")
+        if !FileManager.default.isExecutableFile(atPath: activeBinaryURL.path) {
+            missing.append("Transkriptions-Programm fehlt unter \(activeBinaryURL.path)")
         }
-        if !FileManager.default.fileExists(atPath: engine.modelURL.path) {
-            missing.append("Sprachmodell fehlt unter \(engine.modelURL.path)")
+        if !FileManager.default.fileExists(atPath: activeModelURL.path) {
+            missing.append("Sprachmodell fehlt unter \(activeModelURL.path)")
         }
-        if !FileManager.default.isExecutableFile(atPath: engine.ffmpegURL.path) {
-            missing.append("ffmpeg fehlt unter \(engine.ffmpegURL.path)")
+        if !FileManager.default.isExecutableFile(atPath: whisperEngine.ffmpegURL.path) {
+            missing.append("ffmpeg fehlt unter \(whisperEngine.ffmpegURL.path)")
         }
         return missing
     }
 
     init(engine: WhisperBloodEngine = WhisperBloodEngine()) {
-        self.engine = engine
-
+        self.whisperEngine = engine
         let defaults = UserDefaults.standard
+        let savedBackend = defaults.string(forKey: "wortlaut.mac.engineBackend")
+            .flatMap(EngineBackend.init(rawValue:)) ?? .whisperBlood
+        let savedPreset = defaults.string(forKey: "wortlaut.mac.transcribeModelPreset")
+            .flatMap(TranscribeBloodModelPreset.init(rawValue:)) ?? .cohereNano
+        self.engineBackend = savedBackend
+        self.transcribeModelPreset = savedPreset
+
+        let initialEngine: any TranscriptionEngine = savedBackend == .transcribeBlood
+            ? TranscribeBloodEngine(
+                modelURL: TranscribeBloodEngine.defaultModelURL(for: savedPreset),
+                ffmpegURL: engine.ffmpegURL
+            )
+            : engine
+        self.activeEngineProxy = SwitchableMacEngine(initialEngine)
+
         if defaults.object(forKey: "wortlaut.autoCopyRecording") != nil {
             self.autoCopyRecording = defaults.bool(forKey: "wortlaut.autoCopyRecording")
         }
@@ -136,6 +205,34 @@ final class AppState {
     func setAutoCopyRecording(_ value: Bool) {
         autoCopyRecording = value
         UserDefaults.standard.set(value, forKey: "wortlaut.autoCopyRecording")
+    }
+
+    func setEngineBackend(_ backend: EngineBackend) {
+        engineBackend = backend
+        UserDefaults.standard.set(backend.rawValue, forKey: "wortlaut.mac.engineBackend")
+        syncActiveEngine()
+    }
+
+    func setTranscribeModelPreset(_ preset: TranscribeBloodModelPreset) {
+        transcribeModelPreset = preset
+        UserDefaults.standard.set(preset.rawValue, forKey: "wortlaut.mac.transcribeModelPreset")
+        syncActiveEngine()
+    }
+
+    private func currentTranscribeEngine() -> TranscribeBloodEngine {
+        TranscribeBloodEngine(
+            modelURL: TranscribeBloodEngine.defaultModelURL(for: transcribeModelPreset),
+            ffmpegURL: whisperEngine.ffmpegURL
+        )
+    }
+
+    private func syncActiveEngine() {
+        switch engineBackend {
+        case .whisperBlood:
+            activeEngineProxy.set(whisperEngine)
+        case .transcribeBlood:
+            activeEngineProxy.set(currentTranscribeEngine())
+        }
     }
 
     // MARK: - Live-Mikrofon-Aufnahme
@@ -250,7 +347,7 @@ final class AppState {
             translateToEnglish: translateToEnglish
         )
         let currentVocab = vocabulary
-        let engine = self.engine
+        let engine = self.activeEngineProxy
         let taskID = UUID()
 
         let task = Task { [weak self] in
@@ -426,7 +523,7 @@ final class AppState {
         if enabled {
             apiEnabled = true
             let server = apiServer ?? LocalAPIServer(
-                engine: engine,
+                engine: activeEngineProxy,
                 vocabularyProvider: { [weak self] in
                     await MainActor.run { self?.vocabulary ?? Vocabulary() }
                 },
@@ -529,7 +626,7 @@ final class AppState {
         }
 
         let watcher = folderWatcher ?? FolderWatcher(
-            engine: engine,
+            engine: activeEngineProxy,
             vocabularyProvider: { [weak self] in
                 await MainActor.run { self?.vocabulary ?? Vocabulary() }
             },

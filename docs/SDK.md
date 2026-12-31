@@ -116,5 +116,6 @@ let transcriber = WortlautTranscriber(engine: CustomOfflineEngine(), vocabulary:
 | `SharedInbox` | iOS, macOS | Atomare Übergabe geteilter Audiodateien per App Group (Symlink- & Größenprüfung) |
 | `AppleSpeechEngine` | iOS | Strikte Offline-Spracherkennung über Apples Speech-Framework |
 | `WhisperBloodEngine` | macOS | Lokale Metal-Transkription mit `whisper_blood` + `ffmpeg` |
+| `TranscribeBloodEngine` | macOS | Optionale Metal-Engine für `chocochu/transcribe.blood` (Cohere Transcribe 2 Nano, Parakeet Ultra, Qwen3-ASR) mit strikt lokalem `.gguf`-Pfad |
 | `LocalAPIServer` | macOS | Rein lokaler `127.0.0.1`-Endpunkt (`/v1/audio/transcriptions`) |
 | `FolderWatcher` | macOS | Überwacht einen lokalen oder iCloud-Eingangsordner |
