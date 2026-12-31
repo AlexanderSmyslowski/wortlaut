@@ -4,6 +4,10 @@ Quelloffene, 100 % lokale Diktier- und Transkriptions-App für Apple-Geräte –
 
 ![Wortlaut auf macOS](docs/wortlaut-macos.png)
 
+<p align="left">
+  <img src="docs/wortlaut-ios.png" alt="Wortlaut auf iOS" width="280" />
+</p>
+
 **Wortlaut** besteht aus drei Bausteinen:
 - **`WortlautCore` (Swift Package):** Offline-Transkriptions-Schnittstelle, 16-kHz-PCM-Recorder (macOS & iOS), Apple-On-Device-Engine für iOS (`requiresOnDeviceRecognition = true`), SRT-Formatierung, eigenes Wörterbuch (wortgrenzengenau, umlautsicher, lokal oder in iCloud Drive), App-Group-Eingang für die Share Extension, rein lokaler OpenAI-kompatibler Endpunkt (`127.0.0.1`) und Ordner-Wächter für macOS.
 - **`WortlautMac` (native SwiftUI-App für macOS):** Live-Mikrofon-Aufnahme (`⌘R`), Drag & Drop für M4A/MP3/WAV/MP4, Menüleisten-Zugriff, eigenes Wörterbuch mit iCloud-Drive-Speicherort, Ein/Aus-Schalter für die lokale API (für Tools wie T3 Code, Raycast oder Skripte) und automatische Transkription aus einem iCloud- oder lokalen Eingangsordner.
