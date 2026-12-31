@@ -63,7 +63,7 @@ let transcriber = WortlautTranscriber.localDefault(
 let result = try await transcriber.transcribeFile(at: audioURL, language: .german)
 ```
 
-Ausführliche Beispiele (Live-Aufnahme, `Info.plist`-Hinweise, eigene Engine) stehen in [docs/SDK.md](docs/SDK.md).
+Ausführliche Beispiele (Live-Aufnahme, `Info.plist`-Hinweise, eigene Engine) stehen in [docs/SDK.md](docs/SDK.md); für KI-Agenten liegt zusätzlich eine kompakte [SKILL.md](SKILL.md) direkt im Repo.
 
 ## Lokale API für andere Apps (macOS)
 
