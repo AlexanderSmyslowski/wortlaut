@@ -14,8 +14,11 @@
 		A10000050000000000000001 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* IOSSettingsView.swift */; };
 		A10000060000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* WortlautCore */; };
 		A10000070000000000000001 /* WortlautShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000090000000000000001 /* WortlautShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* Assets.xcassets */; };
+		A10000090000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B100000A0000000000000001 /* PrivacyInfo.xcprivacy */; };
 		A20000010000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* ShareViewController.swift */; };
 		A20000020000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000020000000000000001 /* WortlautCore */; };
+		A20000030000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000001 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -50,10 +53,13 @@
 		B10000050000000000000001 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSettingsView.swift; sourceTree = "<group>"; };
 		B10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000070000000000000001 /* WortlautIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WortlautIOS.entitlements; sourceTree = "<group>"; };
+		B10000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B100000A0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B10000090000000000000001 /* Wortlaut.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Wortlaut.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
 		B20000020000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B20000030000000000000001 /* WortlautShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WortlautShareExtension.entitlements; sourceTree = "<group>"; };
+		B20000040000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B20000090000000000000001 /* WortlautShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WortlautShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -96,6 +102,8 @@
 				B10000050000000000000001 /* IOSSettingsView.swift */,
 				B10000060000000000000001 /* Info.plist */,
 				B10000070000000000000001 /* WortlautIOS.entitlements */,
+				B10000080000000000000001 /* Assets.xcassets */,
+				B100000A0000000000000001 /* PrivacyInfo.xcprivacy */,
 			);
 			path = WortlautIOS;
 			sourceTree = "<group>";
@@ -106,6 +114,7 @@
 				B20000010000000000000001 /* ShareViewController.swift */,
 				B20000020000000000000001 /* Info.plist */,
 				B20000030000000000000001 /* WortlautShareExtension.entitlements */,
+				B20000040000000000000001 /* PrivacyInfo.xcprivacy */,
 			);
 			path = WortlautShareExtension;
 			sourceTree = "<group>";
@@ -209,6 +218,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000080000000000000001 /* Assets.xcassets in Resources */,
+				A10000090000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,6 +227,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A20000030000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -293,6 +305,7 @@
 		E10000020000000000000001 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = WortlautIOS/WortlautIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -313,6 +326,7 @@
 		E10000030000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = WortlautIOS/WortlautIOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				GENERATE_INFOPLIST_FILE = NO;
