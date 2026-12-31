@@ -129,6 +129,10 @@ public enum TranscriptionError: LocalizedError, Sendable {
     case missingFfmpeg(String)
     case unsupportedInput(String)
     case unsupportedLanguage(String)
+    case speechPermissionDenied
+    case onDeviceRecognitionUnavailable(String)
+    case unsupportedTranslation
+    case engineFailed(String)
     case timedOut(tool: String, seconds: Int)
     case processFailed(tool: String, code: Int32, stderr: String)
     case emptyOutput
@@ -145,6 +149,14 @@ public enum TranscriptionError: LocalizedError, Sendable {
             return "Audiodatei wird nicht unterstützt oder konnte nicht gelesen werden: \(detail)"
         case .unsupportedLanguage(let code):
             return "Unbekannter Sprachcode: '\(code)' (erlaubt sind ISO-639-1-Codes wie de, en, fr oder auto)."
+        case .speechPermissionDenied:
+            return "Keine Freigabe für die Spracherkennung. Bitte erlauben Sie Wortlaut den Zugriff in den Einstellungen."
+        case .onDeviceRecognitionUnavailable(let locale):
+            return "Offline-Spracherkennung ist für \(locale) auf diesem Gerät nicht verfügbar. Bitte laden Sie die Offline-Sprache in den iOS-Einstellungen herunter."
+        case .unsupportedTranslation:
+            return "Übersetzung ins Englische wird von der Apple-On-Device-Erkennung nicht unterstützt."
+        case .engineFailed(let detail):
+            return "Transkription fehlgeschlagen: \(detail)"
         case .timedOut(let tool, let seconds):
             return "\(tool) hat das Zeitlimit von \(seconds) Sekunden überschritten."
         case .processFailed(let tool, let code, let stderr):

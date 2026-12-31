@@ -115,6 +115,127 @@ func multipartStrictParsing() throws {
     }
 }
 
+@Test("SRTFormatter gruppiert Segmente sauber, wendet Wörterbuch an und formatiert Zeitstempel korrekt")
+func srtFormatterGroupsAndAppliesVocabulary() {
+    let vocab = Vocabulary(rules: [
+        VocabRule(canonical: "Wortlaut", aliases: ["Wort laut"]),
+    ])
+    let segments = [
+        TimedSegment(startTime: 0.0, duration: 0.5, text: "Hallo"),
+        TimedSegment(startTime: 0.5, duration: 0.6, text: "Wort laut."),
+        TimedSegment(startTime: 2.0, duration: 1.25, text: "Komplett offline."),
+    ]
+    let srt = SRTFormatter.format(segments: segments, vocabulary: vocab)
+    #expect(srt == """
+    1
+    00:00:00,000 --> 00:00:01,100
+    Hallo Wortlaut.
+
+    2
+    00:00:02,000 --> 00:00:03,250
+    Komplett offline.
+    """)
+    // Rundung auf volle Sekunde darf niemals ",1000" liefern
+    #expect(SRTFormatter.formatTimestamp(59.9999) == "00:01:00,000")
+    #expect(SRTFormatter.formatTimestamp(-2.5) == "00:00:00,000")
+}
+
+@Test("SharedInbox übernimmt Audiodateien atomar, prüft Endungen/Größe und schützt beim Löschen")
+func sharedInboxStagingAndSecurity() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-inbox-\(UUID().uuidString)", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("SharedInbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let inbox = SharedInbox(directoryURL: inboxDir, maxFileBytes: 4096)
+
+    // Ungültige Dateiendung ablehnen
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageData(Data("hello".utf8), fileExtension: "exe")
+    }
+    // Leere Daten ablehnen
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageData(Data(), fileExtension: "m4a")
+    }
+    // Zu große Datei ablehnen
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageData(Data(repeating: 0x01, count: 5000), fileExtension: "wav")
+    }
+
+    // Gültige Datei stagen und in Reihenfolge abrufen
+    let staged = try inbox.stageData(Data("FAKEOPUS".utf8), fileExtension: "opus", preferredName: "../WhatsApp Audio!!")
+    #expect(staged.pathExtension == "opus")
+    #expect(!staged.lastPathComponent.contains(".."))
+    #expect(staged.deletingLastPathComponent().standardizedFileURL == inboxDir.standardizedFileURL)
+
+    // Versteckte Staging-Datei darf nicht in pendingFiles auftauchen
+    let hiddenStaging = inboxDir.appendingPathComponent(".staging-temp.m4a")
+    try Data("partial".utf8).write(to: hiddenStaging)
+
+    let pending = try inbox.pendingFiles()
+    #expect(pending.count == 1)
+    #expect(pending.first?.lastPathComponent == staged.lastPathComponent)
+
+    // Pfad außerhalb des Eingangs darf niemals gelöscht werden
+    let outside = root.appendingPathComponent("keep.txt")
+    try "bleibt".write(to: outside, atomically: true, encoding: .utf8)
+    inbox.removeItem(at: outside)
+    #expect(FileManager.default.fileExists(atPath: outside.path))
+
+    // Gültige Datei aus dem Eingang entfernen
+    inbox.removeItem(at: staged)
+    #expect(try inbox.pendingFiles().isEmpty)
+}
+
+@Test("SharedInbox lehnt Symlinks und Verzeichnisse ab und unterstützt verstecktes Staging mit Commit/Abbruch")
+func sharedInboxSymlinkAndHiddenCommit() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-inbox-sec-\(UUID().uuidString)", isDirectory: true)
+    let inboxDir = root.appendingPathComponent("SharedInbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let inbox = SharedInbox(directoryURL: inboxDir, maxFileBytes: 4096)
+
+    // Echte reguläre Datei + Symlink darauf
+    let realAudio = root.appendingPathComponent("echt.m4a")
+    try Data("FAKEM4A".utf8).write(to: realAudio)
+    let symlinkAudio = root.appendingPathComponent("link.m4a")
+    try FileManager.default.createSymbolicLink(at: symlinkAudio, withDestinationURL: realAudio)
+
+    // Symlinks müssen in stageFile und stageHiddenCopy strikt abgelehnt werden
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageFile(from: symlinkAudio)
+    }
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageHiddenCopy(from: symlinkAudio)
+    }
+
+    // Verzeichnisse müssen ebenfalls abgelehnt werden
+    let subDir = root.appendingPathComponent("ordner.wav", isDirectory: true)
+    try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+    #expect(throws: SharedInboxError.self) {
+        _ = try inbox.stageFile(from: subDir)
+    }
+
+    // Verstecktes Staging darf vor Commit nicht in pendingFiles erscheinen
+    let hidden = try inbox.stageHiddenCopy(from: realAudio, preferredName: "Sprachmemo")
+    #expect(try inbox.pendingFiles().isEmpty)
+
+    // Abbruch: Löschen der versteckten Datei hinterlässt keinen sichtbaren Eintrag
+    inbox.removeItem(at: hidden.stagingURL)
+    #expect(try inbox.pendingFiles().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: hidden.stagingURL.path))
+
+    // Regulärer Commit macht die Datei atomar sichtbar
+    let hidden2 = try inbox.stageHiddenCopy(from: realAudio, preferredName: "Sprachmemo")
+    let committed = try inbox.commitStagedFile(stagingURL: hidden2.stagingURL, finalName: hidden2.finalName)
+    let pending = try inbox.pendingFiles()
+    #expect(pending.count == 1)
+    #expect(pending.first?.lastPathComponent == committed.lastPathComponent)
+}
+
 #if os(macOS)
 struct StubEngine: TranscriptionEngine {
     func transcribe(_ request: TranscriptionRequest, vocabulary: Vocabulary) async throws -> TranscriptionResult {

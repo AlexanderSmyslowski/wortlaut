@@ -36,6 +36,13 @@ public enum VocabularyStore {
             .appendingPathComponent("vocabulary.json")
     }
 
+    public static func appGroupVocabularyURL(identifier: String = SharedInbox.defaultAppGroupID) -> URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: identifier)?
+            .appendingPathComponent("Wortlaut", isDirectory: true)
+            .appendingPathComponent("vocabulary.json")
+    }
+
     public static func iCloudDriveRootURL() -> URL? {
         #if os(macOS)
         let root = FileManager.default.homeDirectoryForCurrentUser

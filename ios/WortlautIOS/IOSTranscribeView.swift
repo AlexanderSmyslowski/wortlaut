@@ -1,0 +1,376 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import WortlautCore
+
+struct IOSTranscribeView: View {
+    @Bindable var appState: IOSAppState
+    @State private var showFileImporter = false
+
+    private static let importTypes: [UTType] = [
+        .audio,
+        .mpeg4Movie,
+        .movie,
+    ]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                controlsBar
+                Divider()
+
+                if let error = appState.errorMessage {
+                    messageBanner(text: error, isError: true) {
+                        appState.errorMessage = nil
+                    }
+                } else if let status = appState.statusMessage {
+                    messageBanner(text: status, isError: false) {
+                        appState.statusMessage = nil
+                    }
+                }
+
+                contentArea
+            }
+            .navigationTitle("Transkribieren")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Label("Audiodatei wählen", systemImage: "folder.badge.plus")
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .disabled(appState.isRecordingBusy)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                bottomActionBar
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: Self.importTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    appState.importAudioFiles(urls: urls)
+                case .failure(let error):
+                    appState.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var controlsBar: some View {
+        HStack(spacing: 12) {
+            Picker("Sprache", selection: $appState.selectedLanguage) {
+                ForEach(TranscriptionLanguage.pickerCases) { lang in
+                    Text(lang.label).tag(lang)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+
+            Spacer()
+
+            Picker("Format", selection: $appState.selectedFormat) {
+                ForEach(OutputFormat.allCases) { fmt in
+                    Text(fmt.label).tag(fmt)
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .background(Color(.secondarySystemGroupedBackground))
+    }
+
+    private func messageBanner(text: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(isError ? Color.red : Color.accentColor)
+                .padding(.top, 2)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Meldung schließen")
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .background(isError ? Color.red.opacity(0.08) : Color.accentColor.opacity(0.08))
+    }
+
+    @ViewBuilder
+    private var contentArea: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if appState.isTranscribing {
+                    transcribingCard
+                }
+
+                ForEach(appState.failedRecordingJobs) { savedJob in
+                    savedRecordingRetryCard(savedJob)
+                }
+
+                if let current = appState.selectedResult {
+                    resultCard(current)
+                } else if !appState.isTranscribing {
+                    emptyStateCard
+                }
+
+                if appState.results.count > 1 {
+                    historySection
+                }
+            }
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var transcribingCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ProgressView()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(appState.currentJobName ?? "Aufnahme")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(appState.queuedCount > 0
+                         ? "Transkribiert offline … noch \(appState.queuedCount) in Warteschlange"
+                         : "Transkribiert offline auf diesem iPhone …")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            Button(role: .destructive) {
+                appState.cancelActiveTranscriptions()
+            } label: {
+                Text("Abbrechen")
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func savedRecordingRetryCard(_ job: IOSAppState.PendingJob) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Gesicherte Aufnahme bereit")
+                .font(.subheadline.weight(.semibold))
+            Text("„\(job.url.lastPathComponent)“ wurde behalten, damit Ihr Diktat nicht verloren geht.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button {
+                    appState.retryFailedRecording(id: job.id)
+                } label: {
+                    Text("Erneut versuchen")
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button(role: .destructive) {
+                    appState.discardFailedRecording(id: job.id)
+                } label: {
+                    Text("Verwerfen")
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func resultCard(_ result: TranscriptionResult) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(result.sourceName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(result.detectedLanguage.uppercased()) · \(result.durationMs) ms")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            Text(result.text)
+                .font(.body)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 12) {
+                let isCopied = appState.copiedResultID == result.id
+                Button {
+                    appState.copyResult(result)
+                } label: {
+                    Label(isCopied ? "Kopiert" : "Text kopieren",
+                          systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(isCopied ? "Text kopiert" : "Text kopieren")
+
+                ShareLink(item: result.text) {
+                    Label("Teilen", systemImage: "square.and.arrow.up")
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var emptyStateCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "waveform")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+
+            Text("Bereit für Ihr Diktat")
+                .font(.headline)
+
+            Text("Starten Sie unten eine Aufnahme, wählen Sie eine Audiodatei oder teilen Sie Sprachnachrichten direkt aus WhatsApp und Sprachmemos an Wortlaut.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("Audiodatei wählen…", systemImage: "folder")
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 12)
+            }
+            .buttonStyle(.bordered)
+            .disabled(appState.isRecordingBusy)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
+        .padding(.horizontal, 20)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Verlauf")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(appState.results.enumerated()), id: \.element.id) { index, item in
+                    Button {
+                        appState.selectedResultID = item.id
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.sourceName)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(item.text)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if appState.selectedResult?.id == item.id {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if index < appState.results.count - 1 {
+                        Divider().padding(.leading, 14)
+                    }
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private var bottomActionBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            if appState.isRecordingBusy {
+                HStack(spacing: 12) {
+                    Button {
+                        appState.cancelRecording()
+                    } label: {
+                        Text("Abbrechen")
+                            .frame(minWidth: 88, minHeight: 48)
+                    }
+                    .buttonStyle(.bordered)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 9, height: 9)
+                        Text(formatDuration(appState.recordingElapsedSeconds))
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                    }
+                    .frame(minWidth: 64)
+                    .accessibilityLabel("Aufnahmedauer \(formatDuration(appState.recordingElapsedSeconds))")
+
+                    Button {
+                        appState.stopRecordingAndTranscribe()
+                    } label: {
+                        Label("Beenden", systemImage: "stop.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(!appState.isRecording)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            } else {
+                Button {
+                    appState.startRecording()
+                } label: {
+                    Label("Aufnahme starten", systemImage: "mic.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+        }
+        .background(.bar)
+    }
+
+    private func formatDuration(_ seconds: Int) -> String {
+        let mins = seconds / 60
+        let secs = seconds % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
+}

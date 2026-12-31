@@ -1,0 +1,430 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* WortlautIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* WortlautIOSApp.swift */; };
+		A10000020000000000000001 /* IOSAppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000001 /* IOSAppState.swift */; };
+		A10000030000000000000001 /* IOSTranscribeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* IOSTranscribeView.swift */; };
+		A10000040000000000000001 /* IOSVocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* IOSVocabularyView.swift */; };
+		A10000050000000000000001 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* IOSSettingsView.swift */; };
+		A10000060000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* WortlautCore */; };
+		A10000070000000000000001 /* WortlautShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000090000000000000001 /* WortlautShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A20000010000000000000001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* ShareViewController.swift */; };
+		A20000020000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000020000000000000001 /* WortlautCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D00000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T20000010000000000000001;
+			remoteInfo = WortlautShareExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		F10000040000000000000001 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000070000000000000001 /* WortlautShareExtension.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		B10000010000000000000001 /* WortlautIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WortlautIOSApp.swift; sourceTree = "<group>"; };
+		B10000020000000000000001 /* IOSAppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSAppState.swift; sourceTree = "<group>"; };
+		B10000030000000000000001 /* IOSTranscribeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSTranscribeView.swift; sourceTree = "<group>"; };
+		B10000040000000000000001 /* IOSVocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSVocabularyView.swift; sourceTree = "<group>"; };
+		B10000050000000000000001 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSettingsView.swift; sourceTree = "<group>"; };
+		B10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000070000000000000001 /* WortlautIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WortlautIOS.entitlements; sourceTree = "<group>"; };
+		B10000090000000000000001 /* Wortlaut.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Wortlaut.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000010000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		B20000020000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B20000030000000000000001 /* WortlautShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WortlautShareExtension.entitlements; sourceTree = "<group>"; };
+		B20000090000000000000001 /* WortlautShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WortlautShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F10000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000060000000000000001 /* WortlautCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000020000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000020000000000000001 /* WortlautCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000010000000000000001 /* WortlautIOS */,
+				G20000010000000000000001 /* WortlautShareExtension */,
+				G90000010000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000010000000000000001 /* WortlautIOS */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* WortlautIOSApp.swift */,
+				B10000020000000000000001 /* IOSAppState.swift */,
+				B10000030000000000000001 /* IOSTranscribeView.swift */,
+				B10000040000000000000001 /* IOSVocabularyView.swift */,
+				B10000050000000000000001 /* IOSSettingsView.swift */,
+				B10000060000000000000001 /* Info.plist */,
+				B10000070000000000000001 /* WortlautIOS.entitlements */,
+			);
+			path = WortlautIOS;
+			sourceTree = "<group>";
+		};
+		G20000010000000000000001 /* WortlautShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				B20000010000000000000001 /* ShareViewController.swift */,
+				B20000020000000000000001 /* Info.plist */,
+				B20000030000000000000001 /* WortlautShareExtension.entitlements */,
+			);
+			path = WortlautShareExtension;
+			sourceTree = "<group>";
+		};
+		G90000010000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B10000090000000000000001 /* Wortlaut.app */,
+				B20000090000000000000001 /* WortlautShareExtension.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* WortlautIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E10000010000000000000001 /* Build configuration list for PBXNativeTarget "WortlautIOS" */;
+			buildPhases = (
+				F10000010000000000000001 /* Sources */,
+				F10000020000000000000001 /* Frameworks */,
+				F10000030000000000000001 /* Resources */,
+				F10000040000000000000001 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C10000020000000000000001 /* PBXTargetDependency */,
+			);
+			name = WortlautIOS;
+			packageProductDependencies = (
+				P10000010000000000000001 /* WortlautCore */,
+			);
+			productName = Wortlaut;
+			productReference = B10000090000000000000001 /* Wortlaut.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T20000010000000000000001 /* WortlautShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E20000010000000000000001 /* Build configuration list for PBXNativeTarget "WortlautShareExtension" */;
+			buildPhases = (
+				F20000010000000000000001 /* Sources */,
+				F20000020000000000000001 /* Frameworks */,
+				F20000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WortlautShareExtension;
+			packageProductDependencies = (
+				P10000020000000000000001 /* WortlautCore */,
+			);
+			productName = WortlautShareExtension;
+			productReference = B20000090000000000000001 /* WortlautShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					T10000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					T20000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = E00000010000000000000001 /* Build configuration list for PBXProject "WortlautIOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = de;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				de,
+				Base,
+			);
+			mainGroup = G00000010000000000000001;
+			packageReferences = (
+				P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */,
+			);
+			productRefGroup = G90000010000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* WortlautIOS */,
+				T20000010000000000000001 /* WortlautShareExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F10000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* WortlautIOSApp.swift in Sources */,
+				A10000020000000000000001 /* IOSAppState.swift in Sources */,
+				A10000030000000000000001 /* IOSTranscribeView.swift in Sources */,
+				A10000040000000000000001 /* IOSVocabularyView.swift in Sources */,
+				A10000050000000000000001 /* IOSSettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000010000000000000001 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C10000020000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T20000010000000000000001 /* WortlautShareExtension */;
+			targetProxy = C10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		E00000020000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.2.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		E00000030000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 0.2.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		E10000020000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WortlautIOS/WortlautIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WortlautIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.commcats.wortlaut.ios;
+				PRODUCT_NAME = Wortlaut;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E10000030000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WortlautIOS/WortlautIOS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WortlautIOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.commcats.wortlaut.ios;
+				PRODUCT_NAME = Wortlaut;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E20000020000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WortlautShareExtension/WortlautShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WortlautShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.commcats.wortlaut.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E20000030000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WortlautShareExtension/WortlautShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WortlautShareExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = de.commcats.wortlaut.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		E00000010000000000000001 /* Build configuration list for PBXProject "WortlautIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E00000020000000000000001 /* Debug */,
+				E00000030000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E10000010000000000000001 /* Build configuration list for PBXNativeTarget "WortlautIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000020000000000000001 /* Debug */,
+				E10000030000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E20000010000000000000001 /* Build configuration list for PBXNativeTarget "WortlautShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000020000000000000001 /* Debug */,
+				E20000030000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P10000010000000000000001 /* WortlautCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = WortlautCore;
+		};
+		P10000020000000000000001 /* WortlautCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = WortlautCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = D00000010000000000000001 /* Project object */;
+}
