@@ -340,7 +340,7 @@ struct IOSTranscribeView: View {
                 .buttonStyle(.bordered)
                 .accessibilityLabel(isCopied ? "Text kopiert" : "Text kopieren")
 
-                let isPublished = appState.keyboardPublishedResultID == result.id
+                let isPublished = appState.isResultPublishedToKeyboard(result.id)
                 Button {
                     appState.publishResultToKeyboard(result)
                 } label: {

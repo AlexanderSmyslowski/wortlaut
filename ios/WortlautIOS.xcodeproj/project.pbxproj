@@ -12,6 +12,7 @@
 		A10000030000000000000001 /* IOSTranscribeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* IOSTranscribeView.swift */; };
 		A10000040000000000000001 /* IOSVocabularyView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* IOSVocabularyView.swift */; };
 		A10000050000000000000001 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* IOSSettingsView.swift */; };
+		A100000B0000000000000001 /* WortlautAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B0000000000000001 /* WortlautAppIntents.swift */; };
 		A10000060000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* WortlautCore */; };
 		A10000070000000000000001 /* WortlautShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000090000000000000001 /* WortlautShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* Assets.xcassets */; };
@@ -63,6 +64,7 @@
 		B10000030000000000000001 /* IOSTranscribeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSTranscribeView.swift; sourceTree = "<group>"; };
 		B10000040000000000000001 /* IOSVocabularyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSVocabularyView.swift; sourceTree = "<group>"; };
 		B10000050000000000000001 /* IOSSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSSettingsView.swift; sourceTree = "<group>"; };
+		B100000B0000000000000001 /* WortlautAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WortlautAppIntents.swift; sourceTree = "<group>"; };
 		B10000060000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000070000000000000001 /* WortlautIOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WortlautIOS.entitlements; sourceTree = "<group>"; };
 		B10000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@
 				B10000030000000000000001 /* IOSTranscribeView.swift */,
 				B10000040000000000000001 /* IOSVocabularyView.swift */,
 				B10000050000000000000001 /* IOSSettingsView.swift */,
+				B100000B0000000000000001 /* WortlautAppIntents.swift */,
 				B10000060000000000000001 /* Info.plist */,
 				B10000070000000000000001 /* WortlautIOS.entitlements */,
 				B10000080000000000000001 /* Assets.xcassets */,
@@ -314,6 +317,7 @@
 				A10000030000000000000001 /* IOSTranscribeView.swift in Sources */,
 				A10000040000000000000001 /* IOSVocabularyView.swift in Sources */,
 				A10000050000000000000001 /* IOSSettingsView.swift in Sources */,
+				A100000B0000000000000001 /* WortlautAppIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -354,7 +358,7 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -373,7 +377,7 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

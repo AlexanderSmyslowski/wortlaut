@@ -28,6 +28,13 @@ public struct KeyboardDictationResult: Codable, Equatable, Identifiable, Sendabl
     }
 }
 
+/// Versioniertes Multi-Slot-Format (bis zu 3 freigegebene Diktate, neuestes zuerst).
+private struct KeyboardBridgePayload: Codable, Equatable, Sendable {
+    static let currentSchemaVersion = 2
+    var schemaVersion: Int
+    var items: [KeyboardDictationResult]
+}
+
 public enum KeyboardBridgeError: LocalizedError, Sendable {
     case appGroupUnavailable(String)
     case emptyText
@@ -38,7 +45,7 @@ public enum KeyboardBridgeError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .appGroupUnavailable(let id):
-            return "Gemeinsamer App-Speicher (\(id)) ist nicht verfügbar. Bitte prüfen Sie „Vollen Zugriff“ in den Tastatur-Einstellungen."
+            return "Gemeinsamer App-Speicher (\(id)) ist derzeit nicht verfügbar."
         case .emptyText:
             return "Kein Diktattext zum Speichern vorhanden."
         case .payloadTooLarge(let limitKB):
@@ -98,8 +105,10 @@ public enum KeyboardDeepLink {
 }
 
 /// Prozessübergreifend koordinierte, atomare Datei-Brücke zwischen `WortlautIOS` und `WortlautKeyboardExtension`.
+/// Unterstützt bis zu 3 explizit freigegebene Diktate. Die Tastatur-Erweiterung liest rein lesend (ohne Vollzugriff!).
 public struct KeyboardBridge: Sendable {
     public static let maxPayloadBytes: Int = 256 * 1024
+    public static let maxStoredResults: Int = 3
 
     public let directoryURL: URL
 
@@ -107,12 +116,19 @@ public struct KeyboardBridge: Sendable {
         self.directoryURL = directoryURL.standardizedFileURL
     }
 
-    public static func appGroup(identifier: String = SharedInbox.defaultAppGroupID) throws -> KeyboardBridge {
+    /// Öffnet die App-Group-Brücke.
+    /// `createIfMissing: false` für die Tastatur-Erweiterung (rein lesender Zugriff ohne „Vollen Zugriff“!).
+    public static func appGroup(
+        identifier: String = SharedInbox.defaultAppGroupID,
+        createIfMissing: Bool = true
+    ) throws -> KeyboardBridge {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) else {
             throw KeyboardBridgeError.appGroupUnavailable(identifier)
         }
         let dir = container.appendingPathComponent("KeyboardBridge", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if createIfMissing {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
         return KeyboardBridge(directoryURL: dir)
     }
 
@@ -120,102 +136,143 @@ public struct KeyboardBridge: Sendable {
         directoryURL.appendingPathComponent("latest-dictation.json")
     }
 
-    public func saveResult(_ result: KeyboardDictationResult) throws {
-        let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw KeyboardBridgeError.emptyText
-        }
-        let normalized = KeyboardDictationResult(
-            id: result.id,
-            text: trimmed,
-            languageCode: result.languageCode,
-            createdAt: result.createdAt,
-            insertedAt: result.insertedAt
-        )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(normalized)
-        guard data.count <= Self.maxPayloadBytes else {
-            throw KeyboardBridgeError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
-        }
+    /// Speichert ein neues freigegebenes Diktat an erster Stelle und behält bis zu `maxStoredResults` (3) Einträge.
+    /// Wird `replacingPreviousID` angegeben, wird ein bisheriger Eintrag desselben Transkripts atomar in derselben Transaktion ersetzt.
+    public func saveResult(_ result: KeyboardDictationResult, replacingPreviousID previousID: UUID? = nil) throws {
+        let normalized = try validateAndNormalize(result)
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         try coordinateWrite(at: resultFileURL) { url in
-            try data.write(to: url, options: .atomic)
+            var items = try readItemsLocked(at: url)
+            items.removeAll { $0.id == normalized.id || (previousID != nil && $0.id == previousID) }
+            items.insert(normalized, at: 0)
+            if items.count > Self.maxStoredResults {
+                items = Array(items.prefix(Self.maxStoredResults))
+            }
+            try writeItemsLocked(items, to: url, protectingID: normalized.id)
+        }
+    }
+
+    /// Lädt bis zu 3 zuletzt freigegebene Diktate (neuestes zuerst). Rein lesend, legt keine Verzeichnisse an.
+    public func loadRecentResults() throws -> [KeyboardDictationResult] {
+        try coordinateRead(at: resultFileURL) { url in
+            try readItemsLocked(at: url)
         }
     }
 
     public func loadLatestResult() throws -> KeyboardDictationResult? {
-        try coordinateRead(at: resultFileURL) { url in
-            try readResultLocked(at: url)
-        }
+        try loadRecentResults().first
     }
 
-    /// Markiert ein bestimmtes Diktat prozessübergreifend koordiniert als eingefügt (überschreibt nie neuere Diktate).
+    /// Markiert ein bestimmtes Diktat prozessübergreifend koordiniert als eingefügt (überschreibt nie andere Diktate).
     public func markInserted(id: UUID) throws {
         try coordinateWrite(at: resultFileURL) { url in
-            guard var latest = try readResultLocked(at: url), latest.id == id else { return }
-            guard latest.insertedAt == nil else { return }
-            latest.insertedAt = Date()
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(latest)
-            guard data.count <= Self.maxPayloadBytes else {
-                throw KeyboardBridgeError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
-            }
-            try data.write(to: url, options: .atomic)
+            var items = try readItemsLocked(at: url)
+            guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
+            guard items[idx].insertedAt == nil else { return }
+            items[idx].insertedAt = Date()
+            try writeItemsLocked(items, to: url)
         }
     }
 
-    /// Ersetzt das hinterlegte Diktat in einer einzigen koordinierten Schreibtransaktion,
-    /// sofern die aktuelle Bridge-ID noch mit `expectedID` übereinstimmt.
+    /// Ersetzt ein bestimmtes Diktat in einer einzigen koordinierten Schreibtransaktion,
+    /// sofern ein Eintrag mit `expectedID` vorhanden ist (übrige Diktate bleiben erhalten; der ersetzte Eintrag wird niemals still verdrängt).
     @discardableResult
     public func replaceResult(_ result: KeyboardDictationResult, ifMatching expectedID: UUID) throws -> Bool {
+        let normalized = try validateAndNormalize(result)
+        return try coordinateWrite(at: resultFileURL) { url in
+            var items = try readItemsLocked(at: url)
+            guard let idx = items.firstIndex(where: { $0.id == expectedID }) else {
+                return false
+            }
+            items[idx] = normalized
+            try writeItemsLocked(items, to: url, protectingID: normalized.id)
+            return true
+        }
+    }
+
+    /// Entfernt ein einzelnes Diktat aus der Brücke (wenn danach leer, wird die Datei sauber entfernt).
+    @discardableResult
+    public func removeResult(id: UUID) throws -> Bool {
+        try coordinateWrite(at: resultFileURL) { url in
+            var items = try readItemsLocked(at: url)
+            let beforeCount = items.count
+            items.removeAll { $0.id == id }
+            guard items.count != beforeCount else {
+                return false
+            }
+            if items.isEmpty {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            } else {
+                try writeItemsLocked(items, to: url)
+            }
+            return true
+        }
+    }
+
+    /// Kompatibilitäts-Helfer: entfernt das Diktat mit passender ID.
+    @discardableResult
+    public func clearLatestResult(ifMatching id: UUID) throws -> Bool {
+        try removeResult(id: id)
+    }
+
+    /// Entfernt sämtliche bereitgestellten Diktate aus der Tastatur-Brücke.
+    public func clearAll() throws {
+        try coordinateWrite(at: resultFileURL) { url in
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    // MARK: - Interne Helfer
+
+    private func validateAndNormalize(_ result: KeyboardDictationResult) throws -> KeyboardDictationResult {
         let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw KeyboardBridgeError.emptyText
         }
-        let normalized = KeyboardDictationResult(
+        return KeyboardDictationResult(
             id: result.id,
             text: trimmed,
             languageCode: result.languageCode,
             createdAt: result.createdAt,
             insertedAt: result.insertedAt
         )
+    }
+
+    private func writeItemsLocked(_ items: [KeyboardDictationResult], to url: URL, protectingID: UUID? = nil) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(normalized)
+        encoder.outputFormatting = [.sortedKeys]
+
+        var candidate = Array(items.prefix(Self.maxStoredResults))
+        var data = try encoder.encode(KeyboardBridgePayload(schemaVersion: KeyboardBridgePayload.currentSchemaVersion, items: candidate))
+        // Falls mehrere große Einträge zusammen > 256 KB wären, älteste ANDERE Einträge verdrängen – niemals `protectingID`.
+        while data.count > Self.maxPayloadBytes, candidate.count > 1 {
+            if let dropIndex = candidate.indices.reversed().first(where: { candidate[$0].id != protectingID }) {
+                candidate.remove(at: dropIndex)
+                data = try encoder.encode(KeyboardBridgePayload(schemaVersion: KeyboardBridgePayload.currentSchemaVersion, items: candidate))
+            } else {
+                break
+            }
+        }
         guard data.count <= Self.maxPayloadBytes else {
             throw KeyboardBridgeError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
         }
-        return try coordinateWrite(at: resultFileURL) { url in
-            guard let latest = try readResultLocked(at: url), latest.id == expectedID else {
-                return false
-            }
-            try data.write(to: url, options: .atomic)
-            return true
-        }
-    }
-
-    /// Entfernt das hinterlegte Diktat nur dann, wenn die ID noch mit dem angezeigten Stand übereinstimmt.
-    @discardableResult
-    public func clearLatestResult(ifMatching id: UUID) throws -> Bool {
-        try coordinateWrite(at: resultFileURL) { url in
-            guard let latest = try readResultLocked(at: url), latest.id == id else {
-                return false
-            }
-            try FileManager.default.removeItem(at: url)
-            return true
-        }
+        try data.write(to: url, options: .atomic)
     }
 
     /// Liest die Datei über einen einzigen geöffneten Dateideskriptor (`O_NOFOLLOW` + `fstat`),
     /// damit zwischen Symlink-/Größenprüfung und Lesen kein Zeitfenster entsteht.
-    private func readResultLocked(at url: URL) throws -> KeyboardDictationResult? {
+    /// Unterstützt sowohl das neue 3-Slot-Format (v2) als auch das bisherige Einzelobjekt-Format (v1).
+    private func readItemsLocked(at url: URL) throws -> [KeyboardDictationResult] {
         let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
         if fd < 0 {
             let err = errno
-            if err == ENOENT {
-                return nil
+            if err == ENOENT || err == ENOTDIR {
+                return []
             }
             if err == ELOOP {
                 throw KeyboardBridgeError.invalidFile("Symbolische Links sind nicht erlaubt.")
@@ -261,7 +318,15 @@ public struct KeyboardBridge: Sendable {
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(KeyboardDictationResult.self, from: buffer)
+        if let payload = try? decoder.decode(KeyboardBridgePayload.self, from: buffer) {
+            guard payload.schemaVersion >= 1, payload.schemaVersion <= KeyboardBridgePayload.currentSchemaVersion else {
+                throw KeyboardBridgeError.invalidFile("Nicht unterstützte Brücken-Version \(payload.schemaVersion).")
+            }
+            return Array(payload.items.prefix(Self.maxStoredResults))
+        }
+        // Abwärtskompatibilität für bestehende Einzel-Diktat-Dateien aus Build 1–4.
+        let legacySingle = try decoder.decode(KeyboardDictationResult.self, from: buffer)
+        return [legacySingle]
     }
 
     private func coordinateRead<T>(at url: URL, _ body: (URL) throws -> T) throws -> T {

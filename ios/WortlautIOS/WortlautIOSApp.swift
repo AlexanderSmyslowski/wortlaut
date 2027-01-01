@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct WortlautIOSApp: App {
-    @State private var appState = IOSAppState()
+    @State private var appState = IOSAppState.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {

@@ -49,11 +49,11 @@ struct IOSSettingsView: View {
                 }
 
                 Section {
-                    Text("Aktivieren Sie die Wortlaut-Tastatur unter Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → Wortlaut. Mit „Vollem Zugriff“ können Sie Diktate aus dieser App per Tipp auf „Für Tastatur“ direkt in T3 Code, WhatsApp oder E-Mail einfügen – vollständig offline.")
+                    Text("Aktivieren Sie die deutsche QWERTZ-Tastatur unter Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → Wortlaut. „Voller Zugriff“ ist nicht erforderlich – die Tastatur bleibt vom System netzwerkfrei und zeigt oben Ihre bis zu 3 zuletzt freigegebenen Offline-Diktate zum 1-Tipp-Einfügen. Für 1-Klick-Diktate können Sie zudem die iPhone-Aktionstaste oder Kurzbefehle auf „Wortlaut – Diktat für Tastatur starten“ legen.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } header: {
-                    Text("Wortlaut-Tastatur")
+                    Text("Wortlaut-Tastatur & Aktionstaste")
                 }
 
                 Section {

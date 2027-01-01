@@ -236,14 +236,17 @@ func sharedInboxSymlinkAndHiddenCommit() throws {
     #expect(pending.first?.lastPathComponent == committed.lastPathComponent)
 }
 
-@Test("KeyboardBridge speichert koordiniert, lehnt Symlinks/Übergröße ab, schützt neuere Diktate und prüft Deep-Links streng")
+@Test("KeyboardBridge speichert bis zu 3 Diktate koordiniert, migriert v1-Einzelformat, lehnt Symlinks/Übergröße ab und prüft Deep-Links streng")
 func keyboardBridgeRoundtripAndDeepLinks() throws {
     let dir = FileManager.default.temporaryDirectory
         .appendingPathComponent("wortlaut-kb-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
     let bridge = KeyboardBridge(directoryURL: dir)
+    // Rein lesender Zugriff auf nicht existentes Verzeichnis liefert sauber leer (ohne Verzeichnis anzulegen!)
+    #expect(try bridge.loadRecentResults().isEmpty)
     #expect(try bridge.loadLatestResult() == nil)
+    #expect(!FileManager.default.fileExists(atPath: dir.path))
 
     // Leerer Text wird abgelehnt
     #expect(throws: KeyboardBridgeError.self) {
@@ -256,49 +259,63 @@ func keyboardBridgeRoundtripAndDeepLinks() throws {
         try bridge.saveResult(KeyboardDictationResult(text: hugeText, languageCode: "de"))
     }
 
-    // Diktat speichern, lesen, als eingefügt markieren
-    let first = KeyboardDictationResult(text: "Bitte PR auf GitHub mergen.", languageCode: "de")
-    try bridge.saveResult(first)
-    let loaded = try #require(try bridge.loadLatestResult())
-    #expect(loaded.id == first.id)
-    #expect(loaded.text == "Bitte PR auf GitHub mergen.")
-    #expect(loaded.isUninserted)
+    // 4 Diktate speichern -> maximal 3 jüngste bleiben in Reihenfolge erhalten
+    let d1 = KeyboardDictationResult(text: "Erstes Diktat", languageCode: "de")
+    let d2 = KeyboardDictationResult(text: "Zweites Diktat", languageCode: "de")
+    let d3 = KeyboardDictationResult(text: "Drittes Diktat", languageCode: "de")
+    let d4 = KeyboardDictationResult(text: "Viertes Diktat", languageCode: "de")
+    try bridge.saveResult(d1)
+    try bridge.saveResult(d2)
+    try bridge.saveResult(d3)
+    try bridge.saveResult(d4)
 
-    try bridge.markInserted(id: first.id)
-    let afterInsert = try #require(try bridge.loadLatestResult())
-    #expect(!afterInsert.isUninserted)
+    let recent = try bridge.loadRecentResults()
+    #expect(recent.map(\.id) == [d4.id, d3.id, d2.id])
+    #expect(try bridge.loadLatestResult()?.id == d4.id)
 
-    // Neues Diktat überschreibt; altes Löschen mit veralteter ID darf neues Diktat NICHT entfernen
-    let newer = KeyboardDictationResult(text: "Neues Diktat für T3 Code.", languageCode: "de")
-    try bridge.saveResult(newer)
-    let removedStale = try bridge.clearLatestResult(ifMatching: first.id)
-    #expect(!removedStale)
-    #expect(try bridge.loadLatestResult()?.id == newer.id)
+    // Gezieltes Ersetzen eines mittleren Eintrags (d3) erhält d4 und d2 intakt
+    let d3Edited = KeyboardDictationResult(text: "Drittes bearbeitet", languageCode: "de")
+    #expect(try bridge.replaceResult(d3Edited, ifMatching: d1.id) == false) // verdrängte ID
+    #expect(try bridge.replaceResult(d3Edited, ifMatching: d3.id) == true)
+    #expect(try bridge.loadRecentResults().map(\.text) == ["Viertes Diktat", "Drittes bearbeitet", "Zweites Diktat"])
 
-    // Veraltetes markInserted darf neues Diktat NICHT als eingefügt markieren
-    try bridge.markInserted(id: first.id)
-    #expect(try bridge.loadLatestResult()?.isUninserted == true)
+    // Atomares Ersetzen bei erneuter Freigabe entfernt Vorgänger-ID in derselben Transaktion
+    let d2Republished = KeyboardDictationResult(text: "Zweites neu freigegeben", languageCode: "de")
+    try bridge.saveResult(d2Republished, replacingPreviousID: d2.id)
+    #expect(try bridge.loadRecentResults().map(\.id) == [d2Republished.id, d4.id, d3Edited.id])
 
-    // Korrekte ID ersetzt koordiniert; veraltete ID darf neueres Diktat NICHT ersetzen
-    let updated = KeyboardDictationResult(text: "Bearbeitetes Diktat für T3 Code.", languageCode: "de")
-    let replacedStale = try bridge.replaceResult(updated, ifMatching: first.id)
-    #expect(!replacedStale)
-    #expect(try bridge.loadLatestResult()?.id == newer.id)
+    // replaceResult schützt den gerade bearbeiteten Eintrag bei 256-KB-Limit vor eigener Verdrängung
+    let bigOther = KeyboardDictationResult(text: String(repeating: "B", count: 140_000), languageCode: "de")
+    let bigEdited = KeyboardDictationResult(text: String(repeating: "E", count: 140_000), languageCode: "de")
+    try bridge.clearAll()
+    try bridge.saveResult(d2)
+    try bridge.saveResult(bigOther)
+    #expect(try bridge.replaceResult(bigEdited, ifMatching: d2.id) == true)
+    let afterBigReplace = try bridge.loadRecentResults()
+    #expect(afterBigReplace.contains { $0.id == bigEdited.id })
 
-    let replacedCurrent = try bridge.replaceResult(updated, ifMatching: newer.id)
-    #expect(replacedCurrent)
-    #expect(try bridge.loadLatestResult()?.id == updated.id)
-    #expect(try bridge.loadLatestResult()?.text == "Bearbeitetes Diktat für T3 Code.")
+    // Komplettes Leeren
+    try bridge.clearAll()
+    #expect(try bridge.loadRecentResults().isEmpty)
 
-    // Korrekte ID entfernt das aktuelle Diktat sauber
-    let removedCurrent = try bridge.clearLatestResult(ifMatching: updated.id)
-    #expect(removedCurrent)
-    #expect(try bridge.loadLatestResult() == nil)
+    // Defekte Brückendatei darf von saveResult NICHT still überschrieben werden
+    let targetFile = dir.appendingPathComponent("latest-dictation.json")
+    try Data("{kaputt".utf8).write(to: targetFile)
+    #expect(throws: Error.self) {
+        try bridge.saveResult(d1)
+    }
+    try FileManager.default.removeItem(at: targetFile)
+
+    // Abwärtskompatibilität: v1-Einzelobjekt (Build 1–4) wird sauber gelesen
+    try Data("{\"id\":\"00000000-0000-0000-0000-000000000002\",\"text\":\"Legacy Build 4\",\"languageCode\":\"de\",\"createdAt\":\"2027-01-01T18:00:00Z\"}".utf8).write(to: targetFile)
+    let migrated = try bridge.loadRecentResults()
+    #expect(migrated.count == 1)
+    #expect(migrated.first?.text == "Legacy Build 4")
+    try FileManager.default.removeItem(at: targetFile)
 
     // Symlink an der Zielstelle muss über O_NOFOLLOW abgelehnt werden
     let secretFile = dir.appendingPathComponent("secret.json")
     try Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"text\":\"x\",\"languageCode\":\"de\",\"createdAt\":\"2026-12-31T18:00:00Z\"}".utf8).write(to: secretFile)
-    let targetFile = dir.appendingPathComponent("latest-dictation.json")
     try FileManager.default.createSymbolicLink(at: targetFile, withDestinationURL: secretFile)
     #expect(throws: KeyboardBridgeError.self) {
         _ = try bridge.loadLatestResult()

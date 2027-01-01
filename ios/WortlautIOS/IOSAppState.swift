@@ -8,14 +8,17 @@ import WortlautCore
 @MainActor
 @Observable
 final class IOSAppState {
+    static let shared = IOSAppState()
+
     private static let languageKey = "wortlaut.ios.language"
     private static let formatKey = "wortlaut.ios.format"
     private static let iCloudSyncEnabledKey = "wortlaut.ios.icloudSyncEnabled"
     private static let historyICloudSyncEnabledKey = "wortlaut.ios.historyICloudSyncEnabled"
     private static let vocabAccountTokenKey = "wortlaut.ios.vocabAccountToken"
     private static let historyAccountTokenKey = "wortlaut.ios.historyAccountToken"
-    private static let publishedResultIDKey = "wortlaut.ios.keyboardPublishedResultID"
-    private static let publishedBridgeIDKey = "wortlaut.ios.keyboardPublishedBridgeID"
+    private static let publishedMappingKey = "wortlaut.ios.keyboardPublishedBridgeMap"
+    private static let legacyPublishedResultIDKey = "wortlaut.ios.keyboardPublishedResultID"
+    private static let legacyPublishedBridgeIDKey = "wortlaut.ios.keyboardPublishedBridgeID"
 
     struct KeyboardRequest: Equatable, Sendable {
         let id: UUID
@@ -98,7 +101,8 @@ final class IOSAppState {
     /// Nur eine explizit bestätigte Tastatur-Anfrage übernimmt ihr eigenes Ergebnis in die Tastatur-Brücke.
     var preparedKeyboardRequest: KeyboardRequest?
     var activeRecordingKeyboardRequest: KeyboardRequest?
-    var keyboardPublishedResultID: UUID?
+    /// Aktive Zuordnung (Verlaufs-ID -> Bridge-ID) für die bis zu 3 freigegebenen Diktate in der Wortlaut-Tastatur.
+    var publishedBridgeIDsByResultID: [UUID: UUID] = [:]
     var errorMessage: String?
     var statusMessage: String?
     var copiedResultID: UUID?
@@ -128,11 +132,10 @@ final class IOSAppState {
     private var activeJobGeneration: UInt64 = 0
     private var activeInboxPaths: Set<String> = []
     private var copyResetTask: Task<Void, Never>?
-    private var keyboardEditSyncTask: Task<Void, Never>?
+    private var keyboardEditSyncTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingKeyboardEditResultIDs: Set<UUID> = []
     private var historySaveTask: Task<Void, Never>?
     private var hasPendingHistorySave: Bool = false
-    private var publishedKeyboardBridgeID: UUID?
-    private var hasPendingKeyboardEditSync: Bool = false
 
     var selectedResult: TranscriptionResult? {
         if let id = selectedResultID, let found = results.first(where: { $0.id == id }) {
@@ -197,12 +200,22 @@ final class IOSAppState {
             UserDefaults.standard.removeObject(forKey: "wortlaut.ios.icloudAccountToken")
         }
 
-        if let pubResultRaw = UserDefaults.standard.string(forKey: Self.publishedResultIDKey),
-           let pubBridgeRaw = UserDefaults.standard.string(forKey: Self.publishedBridgeIDKey),
-           let pubResult = UUID(uuidString: pubResultRaw),
-           let pubBridge = UUID(uuidString: pubBridgeRaw) {
-            self.keyboardPublishedResultID = pubResult
-            self.publishedKeyboardBridgeID = pubBridge
+        if let rawMap = UserDefaults.standard.dictionary(forKey: Self.publishedMappingKey) as? [String: String] {
+            var restored: [UUID: UUID] = [:]
+            for (k, v) in rawMap {
+                if let resID = UUID(uuidString: k), let brID = UUID(uuidString: v) {
+                    restored[resID] = brID
+                }
+            }
+            self.publishedBridgeIDsByResultID = restored
+        } else if let pubResultRaw = UserDefaults.standard.string(forKey: Self.legacyPublishedResultIDKey),
+                  let pubBridgeRaw = UserDefaults.standard.string(forKey: Self.legacyPublishedBridgeIDKey),
+                  let pubResult = UUID(uuidString: pubResultRaw),
+                  let pubBridge = UUID(uuidString: pubBridgeRaw) {
+            self.publishedBridgeIDsByResultID = [pubResult: pubBridge]
+            savePublishedBridgeMapping()
+            UserDefaults.standard.removeObject(forKey: Self.legacyPublishedResultIDKey)
+            UserDefaults.standard.removeObject(forKey: Self.legacyPublishedBridgeIDKey)
         }
 
         loadVocabulary()
@@ -340,25 +353,49 @@ final class IOSAppState {
         setHistoryICloudSyncEnabled(false)
     }
 
-    private func clearKeyboardBridgeMapping(ifMatching bridgeID: UUID) {
+    func isResultPublishedToKeyboard(_ resultID: UUID) -> Bool {
+        publishedBridgeIDsByResultID[resultID] != nil
+    }
+
+    private func savePublishedBridgeMapping() {
+        let encoded = Dictionary(uniqueKeysWithValues: publishedBridgeIDsByResultID.map { ($0.key.uuidString, $0.value.uuidString) })
+        if encoded.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.publishedMappingKey)
+        } else {
+            UserDefaults.standard.set(encoded, forKey: Self.publishedMappingKey)
+        }
+    }
+
+    private func registerPublishedBridgeMapping(resultID: UUID, bridgeID: UUID) {
+        publishedBridgeIDsByResultID[resultID] = bridgeID
+        // Auf tatsächlich noch in der 3-Slot-Brücke vorhandene Einträge eingrenzen.
+        if let bridge = try? KeyboardBridge.appGroup(createIfMissing: false),
+           let currentIDs = try? Set(bridge.loadRecentResults().map(\.id)) {
+            publishedBridgeIDsByResultID = publishedBridgeIDsByResultID.filter { currentIDs.contains($0.value) }
+        }
+        savePublishedBridgeMapping()
+    }
+
+    private func removePublishedBridgeEntry(for resultID: UUID) {
+        keyboardEditSyncTasks[resultID]?.cancel()
+        keyboardEditSyncTasks.removeValue(forKey: resultID)
+        pendingKeyboardEditResultIDs.remove(resultID)
+        guard let bridgeID = publishedBridgeIDsByResultID[resultID] else { return }
         do {
-            _ = try KeyboardBridge.appGroup().clearLatestResult(ifMatching: bridgeID)
-            setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+            _ = try KeyboardBridge.appGroup().removeResult(id: bridgeID)
+            publishedBridgeIDsByResultID.removeValue(forKey: resultID)
+            savePublishedBridgeMapping()
         } catch {
             // Bei vorübergehendem Dateikoordinator-Fehler Zuordnung behalten, damit beim nächsten Abgleich erneut aufgeräumt wird.
         }
     }
 
-    private func setPublishedKeyboardMapping(resultID: UUID?, bridgeID: UUID?) {
-        keyboardPublishedResultID = resultID
-        publishedKeyboardBridgeID = bridgeID
-        if let resultID, let bridgeID {
-            UserDefaults.standard.set(resultID.uuidString, forKey: Self.publishedResultIDKey)
-            UserDefaults.standard.set(bridgeID.uuidString, forKey: Self.publishedBridgeIDKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.publishedResultIDKey)
-            UserDefaults.standard.removeObject(forKey: Self.publishedBridgeIDKey)
-        }
+    /// Startet ein Tastatur-Diktat direkt nach expliziter Nutzeraktion über die iPhone-Aktionstaste oder Kurzbefehle.
+    func startKeyboardDictationFromIntent() {
+        selectedTab = 0
+        guard !isRecordingBusy else { return }
+        preparedKeyboardRequest = KeyboardRequest(language: selectedLanguage)
+        startRecording(preserveStatus: false)
     }
 
     func handleAppBecameActive() {
@@ -398,14 +435,16 @@ final class IOSAppState {
             originalTextByResultID[item.id] = item.text
         }
 
-        // Falls ein zuvor für die Tastatur freigegebenes Transkript (lokal oder remote vom Mac) gelöscht wurde,
-        // muss es sofort aus der Tastatur-Brücke entfernt werden (auch nach App-Neustart).
-        if let pubID = keyboardPublishedResultID, let bridgeID = publishedKeyboardBridgeID {
+        // Falls eines der für die Tastatur freigegebenen Transkripte (lokal oder remote vom Mac) gelöscht
+        // oder remote bearbeitet wurde, die Tastatur-Brücke direkt aktuell halten (auch nach App-Neustart).
+        for (pubID, bridgeID) in Array(publishedBridgeIDsByResultID) {
             if historySyncState.tombstones[pubID] != nil || !validIDs.contains(pubID) {
-                keyboardEditSyncTask?.cancel()
-                keyboardEditSyncTask = nil
-                hasPendingKeyboardEditSync = false
-                clearKeyboardBridgeMapping(ifMatching: bridgeID)
+                removePublishedBridgeEntry(for: pubID)
+            } else if let updatedResult = ordered.first(where: { $0.id == pubID }) {
+                if let currentBridgeItem = (try? KeyboardBridge.appGroup(createIfMissing: false).loadRecentResults())?.first(where: { $0.id == bridgeID }),
+                   currentBridgeItem.text != updatedResult.text.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    writePublishedResultToKeyboardBridge(resultID: pubID, expectedBridgeID: bridgeID)
+                }
             }
         }
 
@@ -515,15 +554,8 @@ final class IOSAppState {
         if copiedResultID == id {
             copiedResultID = nil
         }
-        if keyboardPublishedResultID == id {
-            keyboardEditSyncTask?.cancel()
-            keyboardEditSyncTask = nil
-            hasPendingKeyboardEditSync = false
-            if let bridgeID = publishedKeyboardBridgeID {
-                clearKeyboardBridgeMapping(ifMatching: bridgeID)
-            } else {
-                setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
-            }
+        if publishedBridgeIDsByResultID[id] != nil {
+            removePublishedBridgeEntry(for: id)
         }
         historySyncState.delete(id: id)
         applyHistoryStateToUI(selectNewestIfAdded: false)
@@ -532,13 +564,8 @@ final class IOSAppState {
 
     func clearHistory() {
         guard !results.isEmpty else { return }
-        keyboardEditSyncTask?.cancel()
-        keyboardEditSyncTask = nil
-        hasPendingKeyboardEditSync = false
-        if let bridgeID = publishedKeyboardBridgeID {
-            clearKeyboardBridgeMapping(ifMatching: bridgeID)
-        } else {
-            setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+        for pubID in Array(publishedBridgeIDsByResultID.keys) {
+            removePublishedBridgeEntry(for: pubID)
         }
         copiedResultID = nil
         historySyncState.clearAll()
@@ -771,10 +798,12 @@ final class IOSAppState {
 
     func publishResultToKeyboard(_ result: TranscriptionResult) {
         errorMessage = nil
-        keyboardEditSyncTask?.cancel()
-        keyboardEditSyncTask = nil
+        keyboardEditSyncTasks[result.id]?.cancel()
+        keyboardEditSyncTasks.removeValue(forKey: result.id)
+        pendingKeyboardEditResultIDs.remove(result.id)
         do {
             let bridge = try KeyboardBridge.appGroup()
+            let previousBridgeID = publishedBridgeIDsByResultID[result.id]
             let bridgeID = UUID()
             let payload = KeyboardDictationResult(
                 id: bridgeID,
@@ -782,9 +811,9 @@ final class IOSAppState {
                 languageCode: result.detectedLanguage,
                 createdAt: Date()
             )
-            try bridge.saveResult(payload)
-            setPublishedKeyboardMapping(resultID: result.id, bridgeID: bridgeID)
-            hasPendingKeyboardEditSync = false
+            // Atomar ersetzen (löscht vorherigen Eintrag desselben Transkripts erst bei erfolgreichem Schreiben).
+            try bridge.saveResult(payload, replacingPreviousID: previousBridgeID)
+            registerPublishedBridgeMapping(resultID: result.id, bridgeID: bridgeID)
             statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
         } catch {
             errorMessage = error.localizedDescription
@@ -948,8 +977,7 @@ final class IOSAppState {
                             createdAt: result.createdAt
                         )
                         try bridge.saveResult(payload)
-                        self.setPublishedKeyboardMapping(resultID: result.id, bridgeID: bridgeID)
-                        self.hasPendingKeyboardEditSync = false
+                        self.registerPublishedBridgeMapping(resultID: result.id, bridgeID: bridgeID)
                         self.statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
                     } catch {
                         self.errorMessage = "Tastatur-Übergabe fehlgeschlagen: \(error.localizedDescription)"
@@ -1007,16 +1035,19 @@ final class IOSAppState {
         if selectedResult?.id == resultID {
             recomputeLearnedSuggestions(for: resultID)
         }
-        if keyboardPublishedResultID == resultID, let expectedBridgeID = publishedKeyboardBridgeID {
-            hasPendingKeyboardEditSync = true
+        if let expectedBridgeID = publishedBridgeIDsByResultID[resultID] {
+            pendingKeyboardEditResultIDs.insert(resultID)
             scheduleKeyboardBridgeRefresh(for: resultID, expectedBridgeID: expectedBridgeID)
         }
     }
 
     func finishEditingTranscript(for resultID: UUID) {
         flushPendingHistorySave()
-        if keyboardPublishedResultID == resultID, hasPendingKeyboardEditSync {
-            flushKeyboardEditSyncIfNeeded()
+        if pendingKeyboardEditResultIDs.contains(resultID),
+           let expectedBridgeID = publishedBridgeIDsByResultID[resultID] {
+            keyboardEditSyncTasks[resultID]?.cancel()
+            keyboardEditSyncTasks.removeValue(forKey: resultID)
+            writePublishedResultToKeyboardBridge(resultID: resultID, expectedBridgeID: expectedBridgeID)
         }
         if selectedResult?.id == resultID {
             recomputeLearnedSuggestions(for: resultID)
@@ -1024,41 +1055,45 @@ final class IOSAppState {
     }
 
     private func scheduleKeyboardBridgeRefresh(for resultID: UUID, expectedBridgeID: UUID) {
-        keyboardEditSyncTask?.cancel()
-        keyboardEditSyncTask = Task { [weak self] in
+        keyboardEditSyncTasks[resultID]?.cancel()
+        keyboardEditSyncTasks[resultID] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard let self, !Task.isCancelled else { return }
+            self.keyboardEditSyncTasks.removeValue(forKey: resultID)
             self.writePublishedResultToKeyboardBridge(resultID: resultID, expectedBridgeID: expectedBridgeID)
         }
     }
 
     private func flushKeyboardEditSyncIfNeeded() {
-        keyboardEditSyncTask?.cancel()
-        keyboardEditSyncTask = nil
-        guard hasPendingKeyboardEditSync,
-              let publishedID = keyboardPublishedResultID,
-              let expectedBridgeID = publishedKeyboardBridgeID else {
-            return
+        for task in keyboardEditSyncTasks.values {
+            task.cancel()
         }
-        writePublishedResultToKeyboardBridge(resultID: publishedID, expectedBridgeID: expectedBridgeID)
+        keyboardEditSyncTasks.removeAll()
+        let pending = Array(pendingKeyboardEditResultIDs)
+        for resultID in pending {
+            if let expectedBridgeID = publishedBridgeIDsByResultID[resultID] {
+                writePublishedResultToKeyboardBridge(resultID: resultID, expectedBridgeID: expectedBridgeID)
+            } else {
+                pendingKeyboardEditResultIDs.remove(resultID)
+            }
+        }
     }
 
     private func writePublishedResultToKeyboardBridge(resultID: UUID, expectedBridgeID: UUID) {
         // Schutz gegen verzögerte Tasks: nur ausführen, wenn derselbe Eintrag mit derselben Bridge-ID noch aktiv ist.
-        guard keyboardPublishedResultID == resultID,
-              publishedKeyboardBridgeID == expectedBridgeID else {
+        guard publishedBridgeIDsByResultID[resultID] == expectedBridgeID else {
+            pendingKeyboardEditResultIDs.remove(resultID)
             return
         }
         guard let result = results.first(where: { $0.id == resultID }) else {
-            hasPendingKeyboardEditSync = false
+            pendingKeyboardEditResultIDs.remove(resultID)
             return
         }
         do {
             let bridge = try KeyboardBridge.appGroup()
             let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-                clearKeyboardBridgeMapping(ifMatching: expectedBridgeID)
-                hasPendingKeyboardEditSync = false
+                removePublishedBridgeEntry(for: resultID)
                 return
             }
 
@@ -1070,14 +1105,15 @@ final class IOSAppState {
                 createdAt: Date()
             )
             // Atomarer ID-Check + Schreibvorgang in einer einzigen koordinierten Transaktion:
-            // Wurde der Text in der Tastatur gelöscht oder ersetzt, niemals wiederbeleben!
+            // Wurde der Text aus der 3-Slot-Brücke verdrängt oder gelöscht, niemals wiederbeleben!
             let didReplace = try bridge.replaceResult(payload, ifMatching: expectedBridgeID)
             if didReplace {
-                setPublishedKeyboardMapping(resultID: resultID, bridgeID: updatedBridgeID)
+                publishedBridgeIDsByResultID[resultID] = updatedBridgeID
             } else {
-                setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+                publishedBridgeIDsByResultID.removeValue(forKey: resultID)
             }
-            hasPendingKeyboardEditSync = false
+            savePublishedBridgeMapping()
+            pendingKeyboardEditResultIDs.remove(resultID)
         } catch {
             // Still bleiben während der Eingabe; explizites Antippen von „In Tastatur“ meldet ggf. Fehler.
         }

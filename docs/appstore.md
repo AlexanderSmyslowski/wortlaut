@@ -29,7 +29,7 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 
 **Funktionen:**
 - **Einhand-Aufnahme & direktes Bearbeiten:** Aufnahme am unteren Bildschirmrand starten, Text direkt antippen und ausbessern; Wortkorrekturen lassen sich mit einem Tipp als Wörterbuch-Regel merken.
-- **Wortlaut-Tastatur & Teilen-Erweiterung:** Sprachnachrichten aus WhatsApp oder Sprachmemos offline übernehmen und fertige Diktate über die Wortlaut-Tastatur direkt in andere Apps einfügen.
+- **Wortlaut-Tastatur & Teilen-Erweiterung:** Vollwertige deutsche QWERTZ-Tastatur ohne „Vollen Zugriff“ (komplett netzwerkfrei) mit oberer 1-Tipp-Leiste für Ihre bis zu 3 zuletzt freigegebenen Offline-Diktate – plus 1-Klick-Diktat über iPhone-Aktionstaste und Kurzbefehle. Sprachnachrichten aus WhatsApp oder Sprachmemos lassen sich direkt über das Teilen-Menü offline übernehmen.
 - **Datei-Import:** M4A, MP3, WAV, OPUS, OGG, FLAC und MP4 aus der Dateien-App übernehmen.
 - **Eigenes Wörterbuch:** Fachbegriffe hinterlegen oder das neutrale Starterset laden – optional über Ihr privates Apple-iCloud-Konto mit anderen eigenen Geräten abgleichbar.
 - **Lokaler Verlauf (optionaler iCloud-Abgleich):** Die letzten 50 Transkripte bleiben lokal auf dem Gerät erhalten (jederzeit einzeln oder komplett löschbar) und lassen sich auf Wunsch in den Einstellungen mit Ihrem Mac abgleichen.
@@ -45,7 +45,8 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 
 > Wortlaut requires no account or login and operates no backend servers. All speech recognition runs strictly on-device via Apple's Speech framework with `requiresOnDeviceRecognition = true`. Audio files never leave the device.
 > - Both iCloud sync options (vocabulary and transcript history) are OFF by default (strictly 100% local out of the box; separate opt-in toggles in Einstellungen / Wörterbuch). When enabled, payloads are encrypted end-to-end on-device with Apple CryptoKit (AES-256-GCM) using a key stored in Apple iCloud Keychain (fail-closed; no external servers, no third-party crypto).
-> - Custom keyboard works without Full Access (Space, Return, Backspace, Globe); Full Access enables reading the local App Group bridge to insert dictations prepared in the host app.
+> - Custom keyboard is a full German QWERTZ keyboard with `RequestsOpenAccess = false` (no Full Access required; strictly read-only App Group access for the top 3-dictation insertion bar, no external app launches per Guideline 4.4.1).
+> - AppIntent ("Diktat für Tastatur starten") is exposed for iPhone Action Button / Shortcuts (`openAppWhenRun = true`, `requiresLocalDeviceAuthentication`).
 > To test:
 > 1. Tap "Aufnahme starten" at the bottom, speak a short sentence, and tap "Beenden".
 > 2. Tap directly into the recognized text to edit a word and optionally tap "Merken" on the suggestion chip.
