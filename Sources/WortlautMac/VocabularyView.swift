@@ -67,6 +67,42 @@ struct VocabularyView: View {
             }
 
             HStack(alignment: .center, spacing: 12) {
+                Toggle("Wörterbuch über iCloud (Mac ↔ iPhone)", isOn: Binding(
+                    get: { state.isVocabularyICloudSyncEnabled },
+                    set: { state.setVocabularyICloudSyncEnabled($0) }
+                ))
+                .disabled(!state.hasICloudKVSEntitlement)
+
+                Spacer()
+
+                Text(state.vocabularyICloudStatusLabel)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+
+            if state.vocabAccountChangePending {
+                HStack(spacing: 12) {
+                    Text("Apple-iCloud-Konto gewechselt – Wörterbuch-Abgleich zum Schutz Ihrer Begriffe pausiert.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Wörterbuch lokal behalten") {
+                        state.keepVocabularyLocalOnly()
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Wörterbuch abgleichen") {
+                        state.adoptCurrentICloudAccountForVocabulary()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Optionales Starterset „\(VocabularyStarterPack.techAndOffice.title)“")
                         .font(.callout.weight(.medium))

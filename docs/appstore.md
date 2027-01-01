@@ -10,6 +10,7 @@ Fertige Texte für App Store Connect (Deutsch, ohne Floskeln, Sie-Form).
 - **Preis:** Kostenlos (Open Source, kein Abo, keine In-App-Käufe)
 - **Bundle-ID (App):** `de.commcats.wortlaut.ios`
 - **Bundle-ID (Share Extension):** `de.commcats.wortlaut.ios.share`
+- **Bundle-ID (Keyboard Extension):** `de.commcats.wortlaut.ios.keyboard`
 - **App Group:** `group.de.commcats.wortlaut`
 - **Datenschutz-URL:** `https://github.com/AlexanderSmyslowski/wortlaut/blob/main/docs/privacy.md`
 - **Support-URL:** `https://github.com/AlexanderSmyslowski/wortlaut/issues`
@@ -17,20 +18,20 @@ Fertige Texte für App Store Connect (Deutsch, ohne Floskeln, Sie-Form).
 
 ## Werbetext (max. 170 Zeichen)
 
-> Sprachnachrichten und Diktate direkt auf Ihrem iPhone in Text verwandeln – ohne Cloud, ohne Konto und ohne Abo. Mit eigenem Wörterbuch und Teilen-Erweiterung.
+> Sprachnachrichten und Diktate direkt auf Ihrem iPhone in Text verwandeln – 100 % lokal ab Start, ohne Konto und ohne Abo. Mit Wörterbuch, Tastatur und Teilen-Menü.
 
 ## Beschreibung
 
 Wortlaut verwandelt Sprachaufnahmen, Sprachmemos und geteilte Sprachnachrichten direkt auf Ihrem iPhone in sauberen Text oder SRT-Untertitel.
 
-Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`requiresOnDeviceRecognition = true`). Ihre Aufnahmen werden nicht auf fremde Server hochgeladen – Sie brauchen weder ein Benutzerkonto noch ein Abo.
+Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`requiresOnDeviceRecognition = true`). Ab Start bleibt alles zu 100 % lokal auf Ihrem Gerät – ohne Cloud-Konto, ohne eigene Server und ohne Abo. Erst auf Ihren ausdrücklichen Wunsch (Opt-in in den Einstellungen) können Sie Wörterbuch und Verlauf separat über Ihren eigenen privaten Apple-iCloud-Speicher zwischen iPhone und Mac abgleichen.
 
 **Funktionen:**
-- **Einhand-Aufnahme:** Aufnahme direkt am unteren Bildschirmrand starten, pausenfrei sichern und in Text oder SRT-Untertitel umwandeln.
-- **Teilen aus anderen Apps:** Sprachnachrichten aus WhatsApp oder Apple Sprachmemos über das Teilen-Menü direkt an Wortlaut übergeben und offline transkribieren.
+- **Einhand-Aufnahme & direktes Bearbeiten:** Aufnahme am unteren Bildschirmrand starten, Text direkt antippen und ausbessern; Wortkorrekturen lassen sich mit einem Tipp als Wörterbuch-Regel merken.
+- **Wortlaut-Tastatur & Teilen-Erweiterung:** Sprachnachrichten aus WhatsApp oder Sprachmemos offline übernehmen und fertige Diktate über die Wortlaut-Tastatur direkt in andere Apps einfügen.
 - **Datei-Import:** M4A, MP3, WAV, OPUS, OGG, FLAC und MP4 aus der Dateien-App übernehmen.
-- **Eigenes Wörterbuch:** Fachbegriffe, Namen und Firmenbezeichnungen hinterlegen – Wortlaut korrigiert typische Hörfehler automatisch beim Transkribieren.
-- **Kopieren & Teilen:** Fertigen Text mit einem Tipp kopieren oder direkt an E-Mails, Notizen und andere Apps weitergeben.
+- **Eigenes Wörterbuch:** Fachbegriffe hinterlegen oder das neutrale Starterset laden – optional über Ihr privates Apple-iCloud-Konto mit anderen eigenen Geräten abgleichbar.
+- **Lokaler Verlauf (optionaler iCloud-Abgleich):** Die letzten 50 Transkripte bleiben lokal auf dem Gerät erhalten (jederzeit einzeln oder komplett löschbar) und lassen sich auf Wunsch in den Einstellungen mit Ihrem Mac abgleichen.
 - **Quelloffen:** Vollständiger Quelltext auf GitHub unter MIT-Lizenz.
 
 **Hinweis:** Für die Offline-Erkennung nutzt Wortlaut die auf Ihrem iPhone installierten Apple-Offline-Sprachpakete (Einstellungen → Allgemein → Tastatur → Diktierfunktion).
@@ -41,7 +42,11 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 
 ## Hinweise für das App-Review-Team (Apple)
 
-> Wortlaut requires no account or login. All speech recognition runs strictly on-device via Apple's Speech framework with `requiresOnDeviceRecognition = true`. To test:
+> Wortlaut requires no account or login and operates no backend servers. All speech recognition runs strictly on-device via Apple's Speech framework with `requiresOnDeviceRecognition = true`. Audio files never leave the device.
+> - Both iCloud Key-Value Storage sync options (vocabulary and transcript history) are OFF by default (strictly 100% local out of the box; separate opt-in toggles in Einstellungen / Wörterbuch).
+> - Custom keyboard works without Full Access (Space, Return, Backspace, Globe); Full Access enables reading the local App Group bridge to insert dictations prepared in the host app.
+> To test:
 > 1. Tap "Aufnahme starten" at the bottom, speak a short sentence, and tap "Beenden".
-> 2. Alternatively, share any audio file (e.g. from Voice Memos or Files) to "Wortlaut" via the iOS Share Sheet and open Wortlaut to transcribe it offline.
+> 2. Tap directly into the recognized text to edit a word and optionally tap "Merken" on the suggestion chip.
+> 3. Alternatively, tap "Importieren" (top right) or share an audio file to "Wortlaut" via the iOS Share Sheet to transcribe offline.
 > Note: On-device speech recognition requires an on-device dictation language installed on the test device (German or English).

@@ -5,6 +5,7 @@ import WortlautCore
 struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
+    @State private var showClearHistoryConfirm = false
     @FocusState private var isTranscriptFocused: Bool
 
     private static let importTypes: [UTType] = [
@@ -46,10 +47,11 @@ struct IOSTranscribeView: View {
                     Button {
                         showFileImporter = true
                     } label: {
-                        Label("Audiodatei wählen", systemImage: "folder.badge.plus")
+                        Text("Importieren")
+                            .frame(minHeight: 44)
                     }
-                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(appState.isRecordingBusy)
+                    .accessibilityLabel("Audiodatei importieren")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -84,6 +86,19 @@ struct IOSTranscribeView: View {
                 case .failure(let error):
                     appState.errorMessage = error.localizedDescription
                 }
+            }
+            .confirmationDialog(
+                "Gesamten Verlauf löschen?",
+                isPresented: $showClearHistoryConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Verlauf löschen", role: .destructive) {
+                    isTranscriptFocused = false
+                    appState.clearHistory()
+                }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Alle lokal gespeicherten Transkripte auf diesem iPhone werden entfernt.")
             }
         }
     }
@@ -138,30 +153,62 @@ struct IOSTranscribeView: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if appState.isTranscribing {
+        List {
+            if let historyErr = appState.historyLoadError {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Verlauf nicht lesbar")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.red)
+                        Text(historyErr)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button("Erneut laden") {
+                                appState.loadHistory()
+                            }
+                            .frame(minHeight: 44)
+                            .buttonStyle(.bordered)
+
+                            Button("Sichern & neu starten", role: .destructive) {
+                                appState.backupAndResetCorruptHistory()
+                            }
+                            .frame(minHeight: 44)
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            if appState.isTranscribing {
+                Section {
                     transcribingCard
                 }
+            }
 
-                ForEach(appState.failedRecordingJobs) { savedJob in
-                    savedRecordingRetryCard(savedJob)
+            if !appState.failedRecordingJobs.isEmpty {
+                Section {
+                    ForEach(appState.failedRecordingJobs) { savedJob in
+                        savedRecordingRetryCard(savedJob)
+                    }
                 }
+            }
 
+            Section {
                 if let current = appState.selectedResult {
                     resultCard(current)
                 } else if !appState.isTranscribing {
                     emptyStateCard
                 }
-
-                if appState.results.count > 1 {
-                    historySection
-                }
             }
-            .padding(16)
+
+            if !appState.results.isEmpty {
+                historySection
+            }
         }
+        .listStyle(.insetGrouped)
         .scrollDismissesKeyboard(.interactively)
-        .background(Color(.systemGroupedBackground))
     }
 
     private var transcribingCard: some View {
@@ -188,8 +235,7 @@ struct IOSTranscribeView: View {
             }
             .buttonStyle(.bordered)
         }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 4)
     }
 
     private func savedRecordingRetryCard(_ job: IOSAppState.PendingJob) -> some View {
@@ -219,9 +265,7 @@ struct IOSTranscribeView: View {
                 .buttonStyle(.bordered)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 4)
     }
 
     private func resultCard(_ result: TranscriptionResult) -> some View {
@@ -262,7 +306,7 @@ struct IOSTranscribeView: View {
             ))
             .focused($isTranscriptFocused)
             .font(.body)
-            .frame(minHeight: 120)
+            .frame(minHeight: 130)
             .scrollContentBackground(.hidden)
             .padding(8)
             .background(
@@ -317,8 +361,7 @@ struct IOSTranscribeView: View {
                 .accessibilityLabel("Text teilen")
             }
         }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 6)
     }
 
     private func learnedSuggestionChip(_ suggestion: LearnedRuleSuggestion, resultID: UUID) -> some View {
@@ -355,7 +398,7 @@ struct IOSTranscribeView: View {
     }
 
     private var emptyStateCard: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Image(systemName: "waveform")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
@@ -364,71 +407,71 @@ struct IOSTranscribeView: View {
             Text("Bereit für Ihr Diktat")
                 .font(.headline)
 
-            Text("Starten Sie unten eine Aufnahme, wählen Sie eine Audiodatei oder teilen Sie Sprachnachrichten direkt aus WhatsApp und Sprachmemos an Wortlaut.")
+            Text("Starten Sie unten eine Aufnahme, tippen Sie oben rechts auf „Importieren“ oder teilen Sie Sprachnachrichten direkt an Wortlaut.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-
-            Button {
-                showFileImporter = true
-            } label: {
-                Label("Audiodatei wählen…", systemImage: "folder")
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 12)
-            }
-            .buttonStyle(.bordered)
-            .disabled(appState.isRecordingBusy)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-        .padding(.horizontal, 20)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.vertical, 28)
+        .padding(.horizontal, 12)
     }
 
     private var historySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Verlauf")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-
-            VStack(spacing: 0) {
-                ForEach(Array(appState.results.enumerated()), id: \.element.id) { index, item in
-                    Button {
-                        isTranscriptFocused = false
-                        appState.selectResult(id: item.id)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.sourceName)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text(item.text)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            if appState.selectedResult?.id == item.id {
-                                Image(systemName: "checkmark")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                            }
+        Section {
+            ForEach(appState.results) { item in
+                Button {
+                    isTranscriptFocused = false
+                    appState.selectResult(id: item.id)
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.sourceName)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(item.text)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
+                        Spacer()
+                        if appState.selectedResult?.id == item.id {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
-                    .buttonStyle(.plain)
-
-                    if index < appState.results.count - 1 {
-                        Divider().padding(.leading, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button(role: .destructive) {
+                        isTranscriptFocused = false
+                        appState.deleteResult(id: item.id)
+                    } label: {
+                        Label("Löschen", systemImage: "trash")
                     }
                 }
             }
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        } header: {
+            HStack {
+                Text("Verlauf (\(appState.results.count))")
+                Spacer()
+                Button("Verlauf leeren") {
+                    showClearHistoryConfirm = true
+                }
+                .font(.footnote)
+                .textCase(nil)
+                .frame(minHeight: 44)
+            }
+        } footer: {
+            Text(
+                appState.isHistoryICloudSyncEnabled
+                    ? "Ihr Verlauf wird über Ihr privates Apple-iCloud-Konto mit Ihren Geräten abgeglichen (in Einstellungen abschaltbar). Zum Löschen nach links wischen."
+                    : "Ihr Verlauf bleibt ausschließlich lokal auf diesem iPhone. Zum Löschen nach links wischen."
+            )
         }
     }
 

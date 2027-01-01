@@ -92,20 +92,20 @@ struct IOSVocabularyView: View {
             LabeledContent("Status", value: appState.iCloudSyncStatusLabel)
                 .frame(minHeight: 44)
 
-            if appState.iCloudAccountChangedPendingDecision {
+            if appState.iCloudVocabAccountChangePending {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Das Apple-iCloud-Konto auf diesem Gerät wurde gewechselt. Um Ihre Begriffe zu schützen, ist der Abgleich pausiert.")
+                    Text("Das Apple-iCloud-Konto auf diesem Gerät wurde gewechselt. Der Wörterbuch-Abgleich ist pausiert, damit Ihre Begriffe nicht ungefragt übertragen werden.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     HStack(spacing: 10) {
-                        Button("Nur lokal bleiben") {
+                        Button("Wörterbuch lokal behalten") {
                             appState.keepVocabularyLocalOnly()
                         }
                         .frame(minHeight: 44)
                         .buttonStyle(.bordered)
 
-                        Button("Konto abgleichen") {
-                            appState.adoptCurrentICloudAccountAndSync()
+                        Button("Wörterbuch abgleichen") {
+                            appState.adoptCurrentICloudAccountForVocabulary()
                         }
                         .frame(minHeight: 44)
                         .buttonStyle(.borderedProminent)
@@ -114,7 +114,7 @@ struct IOSVocabularyView: View {
                 .padding(.vertical, 4)
             }
         } footer: {
-            Text("Wenn aktiviert, gleicht Wortlaut ausschließlich Ihre Wörterbuch-Begriffe über Ihr privates Apple-iCloud-Konto ab – niemals Audio oder Transkripte. Deaktiviert bleiben alle Begriffe ausschließlich lokal.")
+            Text("Standardmäßig bleibt Ihr Wörterbuch 100 % lokal. Erst wenn Sie den Abgleich aktivieren, nutzt Wortlaut Ihren privaten Apple-iCloud-Speicher (Standard-iCloud-Schutz, noch keine Ende-zu-Ende-Verschlüsselung). Den optionalen Verlaufsabgleich steuern Sie separat in den Einstellungen.")
         }
     }
 

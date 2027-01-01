@@ -328,15 +328,26 @@ func keyboardBridgeRoundtripAndDeepLinks() throws {
 
 final class InMemoryKVSyncBackend: KeyValueSyncBackend, @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: [String: Data] = [:]
+    private var storage: [String: KeyValueReadResult] = [:]
     var shouldFailSynchronize: Bool = false
 
+    func readEntry(forKey key: String) -> KeyValueReadResult {
+        lock.withLock { storage[key] ?? .missing }
+    }
+
     func readData(forKey key: String) -> Data? {
-        lock.withLock { storage[key] }
+        switch readEntry(forKey: key) {
+        case .data(let d): return d
+        default: return nil
+        }
     }
 
     func writeData(_ data: Data, forKey key: String) {
-        lock.withLock { storage[key] = data }
+        lock.withLock { storage[key] = .data(data) }
+    }
+
+    func writeUnexpectedType(forKey key: String) {
+        lock.withLock { storage[key] = .unexpectedType }
     }
 
     func synchronize() -> Bool {
@@ -420,6 +431,13 @@ func vocabularyKVSSyncRoundtripAndGuards() throws {
         _ = try sync.pullRemoteState()
     }
     backend.shouldFailSynchronize = false
+
+    // Falscher Datentyp im KVS-Schlüssel gilt als fremde Daten und wird NICHT überschrieben
+    backend.writeUnexpectedType(forKey: VocabularyKVSSync.storageKey)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.sync(localState: iphonePull.merged, now: t0.addingTimeInterval(34))
+    }
+    #expect(backend.readEntry(forKey: VocabularyKVSSync.storageKey) == .unexpectedType)
 
     // Leere KVS-Daten (0 Bytes) gelten als korrupt und werden NICHT ungeprüft überschrieben
     backend.writeData(Data(), forKey: VocabularyKVSSync.storageKey)
@@ -594,6 +612,170 @@ func starterPackAndRecordingTitle() {
     #expect(TranscriptionResult.recordingDisplayTitle(for: today, now: now, calendar: cal) == "Heute, 17:13")
     #expect(TranscriptionResult.recordingDisplayTitle(for: yesterday, now: now, calendar: cal) == "Gestern, 09:05")
     #expect(TranscriptionResult.recordingDisplayTitle(for: older, now: now, calendar: cal) == "20.12.2026, 14:45")
+}
+
+@Test("TranscriptHistoryStore & KVSSync synchronisieren iPhone ↔ Mac konfliktfrei, wahren 56-KB-Budget und lehnen Symlinks/Defekte ab")
+func transcriptHistoryStorePersistenceAndSync() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-history-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let historyURL = tmpDir.appendingPathComponent("history.json")
+    let store = TranscriptHistoryStore(fileURL: historyURL, maxEntries: 3)
+
+    // Nicht vorhandene Datei liefert leeren Verlauf
+    #expect(try store.loadState().entries.isEmpty)
+
+    let t0 = Date(timeIntervalSince1970: 1_767_286_380.123)
+    var localState = TranscriptHistorySyncState()
+    let entries = (1...5).map { idx in
+        TranscriptionResult(
+            sourceName: "Heute, 18:0\(idx)",
+            text: "Eintrag Nummer \(idx)",
+            format: .text,
+            detectedLanguage: "de",
+            durationMs: 200 + idx,
+            createdAt: t0.addingTimeInterval(Double(idx))
+        )
+    }
+    for e in entries {
+        localState.upsert(e, at: e.createdAt)
+    }
+
+    try store.saveState(localState)
+    let loaded = try store.loadState()
+    let ordered = loaded.orderedResults(maxEntries: 3)
+    #expect(ordered.count == 3)
+    // Neueste zuerst (5, 4, 3)
+    #expect(ordered.map(\.text) == ["Eintrag Nummer 5", "Eintrag Nummer 4", "Eintrag Nummer 3"])
+
+    // Vom iCloud-Backup ausgenommen
+    let rv = try historyURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(rv.isExcludedFromBackup == true)
+
+    // Zwei-Geräte-Sync (iPhone -> Mac -> Bearbeitung auf Mac -> Löschung auf iPhone)
+    let backend = InMemoryKVSyncBackend()
+    let sync = TranscriptHistoryKVSSync(backend: backend)
+
+    var iphoneState = TranscriptHistorySyncState()
+    var dictation = TranscriptionResult(
+        sourceName: "Heute, 18:30",
+        text: "Bitte PR auf Gitap prüfen.",
+        format: .text,
+        detectedLanguage: "de",
+        durationMs: 220,
+        createdAt: t0.addingTimeInterval(10)
+    )
+    iphoneState.upsert(dictation, at: t0.addingTimeInterval(10))
+    let push1 = try sync.sync(localState: iphoneState)
+    #expect(push1.didPushRemote)
+
+    // Mac empfängt iPhone-Transkript
+    var macState = TranscriptHistorySyncState()
+    let macPull = try sync.sync(localState: macState)
+    #expect(macPull.didChangeLocal)
+    macState = macPull.merged
+    #expect(macState.orderedResults().first?.text == "Bitte PR auf Gitap prüfen.")
+
+    // Mac bearbeitet das Transkript und synchronisiert zurück
+    dictation.text = "Bitte PR auf GitHub prüfen."
+    macState.upsert(dictation, at: t0.addingTimeInterval(20))
+    let macPush = try sync.sync(localState: macState)
+    #expect(macPush.didPushRemote)
+
+    let iphoneAfterEdit = try sync.sync(localState: iphoneState)
+    #expect(iphoneAfterEdit.didChangeLocal)
+    iphoneState = iphoneAfterEdit.merged
+    #expect(iphoneState.orderedResults().first?.text == "Bitte PR auf GitHub prüfen.")
+
+    // Kommutativität & Löschung per Tombstone auf iPhone entfernt Eintrag auch auf Mac
+    iphoneState.delete(id: dictation.id, at: t0.addingTimeInterval(30))
+    let delPush = try sync.sync(localState: iphoneState)
+    #expect(delPush.didPushRemote)
+    let macAfterDelete = try sync.sync(localState: macState)
+    #expect(macAfterDelete.didChangeLocal)
+    #expect(macAfterDelete.merged.orderedResults().isEmpty)
+
+    // 56-KB-Cloud-Budget: riesiges Einzel-Transkript (> 40 KB) bleibt lokal, normales Transkript synct weiter sauber!
+    var budgetState = TranscriptHistorySyncState()
+    let giant = TranscriptionResult(
+        sourceName: "Langes Meeting.m4a",
+        text: String(repeating: "Wort ", count: 10_000), // ~50 KB UTF-8
+        format: .text,
+        detectedLanguage: "de",
+        durationMs: 9000,
+        createdAt: t0.addingTimeInterval(40)
+    )
+    let compact = TranscriptionResult(
+        sourceName: "Heute, 18:35",
+        text: "Kurzes Diktat für den Mac.",
+        format: .text,
+        detectedLanguage: "de",
+        durationMs: 180,
+        createdAt: t0.addingTimeInterval(41)
+    )
+    budgetState.upsert(giant, at: t0.addingTimeInterval(40))
+    budgetState.upsert(compact, at: t0.addingTimeInterval(41))
+    let projection = try TranscriptHistoryKVSSync.makeCloudProjection(from: budgetState)
+    #expect(projection.data.count <= TranscriptHistoryKVSSync.maxCloudPayloadBytes)
+    #expect(projection.state.entries[compact.id] != nil)
+    #expect(projection.state.entries[giant.id] == nil)
+
+    // Falscher Datentyp im Verlaufsschlüssel wird nicht überschrieben
+    backend.writeUnexpectedType(forKey: TranscriptHistoryKVSSync.storageKey)
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try sync.sync(localState: budgetState)
+    }
+    #expect(backend.readEntry(forKey: TranscriptHistoryKVSSync.storageKey) == .unexpectedType)
+
+    // Zu viele Tombstones überschreiten 56 KB -> Fehler statt stilles Verwerfen von Löschmarken
+    var hugeTombstones = TranscriptHistorySyncState()
+    for i in 0..<1000 {
+        hugeTombstones.tombstones[UUID()] = t0.addingTimeInterval(Double(i))
+    }
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try TranscriptHistoryKVSSync.makeCloudProjection(from: hugeTombstones)
+    }
+
+    // Leere oder defekte KVS-Daten werfen Fehler statt blind zu überschreiben
+    backend.writeData(Data(), forKey: TranscriptHistoryKVSSync.storageKey)
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try sync.sync(localState: budgetState)
+    }
+    #expect(backend.readData(forKey: TranscriptHistoryKVSSync.storageKey) == Data())
+
+    // Korrupte lokale Datei wirft Fehler und lässt sich vor Reset sichern
+    try Data("{kaputt".utf8).write(to: historyURL)
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try store.loadState()
+    }
+    try store.backupAndPrepareReset(suffix: "test-backup")
+    #expect(FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("history.test-backup.json").path))
+
+    // Fremde Schema-Version wird abgelehnt
+    try Data("{\"schemaVersion\":99,\"entries\":{},\"tombstones\":{}}".utf8).write(to: historyURL)
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try store.loadState()
+    }
+
+    // Symlink wird sowohl beim Laden als auch beim Speichern strikt abgelehnt
+    let secret = tmpDir.appendingPathComponent("secret.json")
+    try Data("{\"schemaVersion\":1,\"entries\":{},\"tombstones\":{}}".utf8).write(to: secret)
+    try FileManager.default.removeItem(at: historyURL)
+    try FileManager.default.createSymbolicLink(at: historyURL, withDestinationURL: secret)
+    #expect(throws: TranscriptHistoryError.self) {
+        _ = try store.loadState()
+    }
+    #expect(throws: TranscriptHistoryError.self) {
+        try store.saveState(budgetState)
+    }
+
+    // backupAndPrepareReset entfernt den Symlink sauber ohne Zielkopie
+    try store.backupAndPrepareReset(suffix: "symlink-reset")
+    #expect(!FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("history.symlink-reset.json").path))
+    try store.saveState(budgetState)
+    #expect(try store.loadState().entries.count == 2)
 }
 
 #if os(macOS)

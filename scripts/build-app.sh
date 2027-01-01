@@ -1,13 +1,27 @@
 #!/bin/sh
 set -eu
 
-# Baut ein eigenständiges, frisches macOS-App-Bundle unter dist/Wortlaut.app (ohne Xcode-Projektdatei).
+# Baut ein eigenständiges, frisches macOS-App-Bundle unter dist/Wortlaut.app.
+# Standard: lokale Ad-hoc-Signatur.
+# Optional für iCloud-KVS-Sync (Mac ↔ iPhone) mit eigenem Apple-Developer-Team:
+#   WORTLAUT_BUNDLE_ID=de.commcats.wortlaut.mac \
+#   WORTLAUT_SIGN_IDENTITY="Apple Development: ..." \
+#   WORTLAUT_TEAM_ID=XXXXXXXXXX \
+#   WORTLAUT_KVS_ID=XXXXXXXXXX.de.commcats.wortlaut.ios \
+#   WORTLAUT_PROVISIONING_PROFILE=/pfad/zur/profil.provisionprofile \
+#   sh scripts/build-app.sh
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/Wortlaut.app"
 STAGE_DIR="$DIST_DIR/Wortlaut.app.staging.$$"
 CONTENTS="$STAGE_DIR/Contents"
+
+BUNDLE_ID="${WORTLAUT_BUNDLE_ID:-de.commcats.wortlaut}"
+SIGN_IDENTITY="${WORTLAUT_SIGN_IDENTITY:--}"
+PROVISIONING_PROFILE="${WORTLAUT_PROVISIONING_PROFILE:-}"
+TEAM_ID="${WORTLAUT_TEAM_ID:-}"
+KVS_ID="${WORTLAUT_KVS_ID:-}"
 
 cd "$ROOT_DIR"
 swift build -c release --product WortlautMac
@@ -16,7 +30,7 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$ROOT_DIR/.build/release/WortlautMac" "$CONTENTS/MacOS/Wortlaut"
 chmod +x "$CONTENTS/MacOS/Wortlaut"
 
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -28,7 +42,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key>
     <string>Wortlaut</string>
     <key>CFBundleIdentifier</key>
-    <string>de.commcats.wortlaut</string>
+    <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -38,7 +52,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key>
     <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>3</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -66,9 +80,43 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# Signatur von innen nach außen ohne veraltetes --deep (Apple TN2206).
-codesign --force --sign - "$CONTENTS/MacOS/Wortlaut"
-codesign --force --sign - "$STAGE_DIR"
+ENTITLEMENTS_TMP=""
+cleanup_tmp() {
+    if [ -n "$ENTITLEMENTS_TMP" ] && [ -f "$ENTITLEMENTS_TMP" ]; then
+        /usr/bin/trash "$ENTITLEMENTS_TMP" 2>/dev/null || true
+    fi
+}
+trap cleanup_tmp EXIT
+
+if [ -n "$PROVISIONING_PROFILE" ]; then
+    cp "$PROVISIONING_PROFILE" "$CONTENTS/embedded.provisionprofile"
+fi
+
+if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$TEAM_ID" ] && [ -n "$KVS_ID" ]; then
+    ENTITLEMENTS_TMP="$DIST_DIR/WortlautMac.entitlements.$$.plist"
+    cat > "$ENTITLEMENTS_TMP" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.application-identifier</key>
+    <string>${TEAM_ID}.${BUNDLE_ID}</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>${TEAM_ID}</string>
+    <key>com.apple.developer.ubiquity-kvstore-identifier</key>
+    <string>${KVS_ID}</string>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>
+ENT
+    # Signatur von innen nach außen ohne veraltetes --deep (Apple TN2206).
+    codesign --force --options runtime --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$CONTENTS/MacOS/Wortlaut"
+    codesign --force --options runtime --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$STAGE_DIR"
+else
+    codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/MacOS/Wortlaut"
+    codesign --force --sign "$SIGN_IDENTITY" "$STAGE_DIR"
+fi
 
 # Frisches Bundle atomar einsetzen; älteres Bundle sauber entfernen.
 python3 - "$APP_DIR" "$STAGE_DIR" <<'PY'
@@ -79,4 +127,4 @@ if os.path.exists(app_dir):
 os.replace(stage_dir, app_dir)
 PY
 
-echo "Fertig: $APP_DIR"
+echo "Fertig: $APP_DIR (Bundle-ID: $BUNDLE_ID, Signatur: $SIGN_IDENTITY)"

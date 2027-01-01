@@ -76,6 +76,7 @@ final class AppState {
     var errorMessage: String?
 
     var history: [TranscriptionResult] = []
+    var historyLoadError: String?
     var selectedResultID: UUID? {
         didSet {
             if let id = selectedResult?.id {
@@ -92,7 +93,7 @@ final class AppState {
     private var originalTextByResultID: [UUID: String] = [:]
     private var dismissedSuggestionIDsByResult: [UUID: Set<String>] = [:]
 
-    // Wörterbuch (lokal, iCloud Drive + optional stiller iCloud-KVS-Sync bei signierten Builds)
+    // Wörterbuch & iCloud-KVS-Sync (Mac ↔ iPhone bei signierten Builds)
     var vocabularyLocation: VocabularyLocation = .local
     var vocabularyURL: URL
     var vocabulary: Vocabulary = Vocabulary()
@@ -100,11 +101,28 @@ final class AppState {
     var vocabularyErrorMessage: String?
     var vocabularyStatusMessage: String?
     var lastRemovedRule: VocabRule?
+
+    var isVocabularyICloudSyncEnabled: Bool = false
+    var isHistoryICloudSyncEnabled: Bool = false
+    var vocabAccountChangePending: Bool = false
+    var historyAccountChangePending: Bool = false
+    var vocabularyICloudStatusLabel: String = "Deaktiviert (nur lokal)"
+    var historyICloudStatusLabel: String = "Deaktiviert (nur lokal)"
+
     private var vocabularySyncState = VocabularySyncState()
+    private var historySyncState = TranscriptHistorySyncState()
     private let kvsSync = VocabularyKVSSync()
-    private static let macICloudAccountTokenKey = "wortlaut.mac.icloudAccountToken"
-    private var kvsPausedDueToAccountChange: Bool = false
+    private let historyStore = TranscriptHistoryStore()
+    private let historySync = TranscriptHistoryKVSSync()
+    private static let macVocabAccountTokenKey = "wortlaut.mac.vocabAccountToken"
+    private static let macHistoryAccountTokenKey = "wortlaut.mac.historyAccountToken"
+    private static let macVocabICloudSyncKey = "wortlaut.mac.vocabICloudSyncEnabled"
+    private static let macHistoryICloudSyncKey = "wortlaut.mac.historyICloudSyncEnabled"
+    private var historySaveTask: Task<Void, Never>?
+    private var hasPendingHistorySave: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var kvsObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var activeObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var identityObserver: NSObjectProtocol?
 
     // Lokale API (127.0.0.1)
     var apiEnabled: Bool = false
@@ -221,14 +239,47 @@ final class AppState {
             self.watchFolderPath = savedFolder
         }
 
-        if VocabularyKVSSync.isAvailableInCurrentProcess() {
+        if defaults.object(forKey: Self.macVocabICloudSyncKey) != nil {
+            self.isVocabularyICloudSyncEnabled = defaults.bool(forKey: Self.macVocabICloudSyncKey)
+        } else {
+            self.isVocabularyICloudSyncEnabled = false
+        }
+        if defaults.object(forKey: Self.macHistoryICloudSyncKey) != nil {
+            self.isHistoryICloudSyncEnabled = defaults.bool(forKey: Self.macHistoryICloudSyncKey)
+        } else {
+            self.isHistoryICloudSyncEnabled = false
+        }
+
+        if defaults.data(forKey: Self.macVocabAccountTokenKey) == nil,
+           let legacyToken = defaults.data(forKey: "wortlaut.mac.icloudAccountToken") {
+            defaults.set(legacyToken, forKey: Self.macVocabAccountTokenKey)
+            defaults.removeObject(forKey: "wortlaut.mac.icloudAccountToken")
+        }
+
+        loadHistory()
+
+        // Beobachter immer registrieren, sobald das KVS-Entitlement vorhanden ist –
+        // auch wenn iCloud beim Start noch abgemeldet ist und erst später angemeldet wird.
+        if VocabularyKVSSync.hasKVSEntitlementInCurrentProcess() {
             observeICloudKVSSync()
+            observeAppActivation()
+            observeICloudIdentityChanges()
             syncVocabularyWithICloudIfAvailable()
+            syncHistoryWithICloudIfAvailable()
+        } else {
+            vocabularyICloudStatusLabel = "Nur lokal (nicht signiert)"
+            historyICloudStatusLabel = "Nur lokal (nicht signiert)"
         }
     }
 
     deinit {
         if let observer = kvsObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = activeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = identityObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -394,10 +445,7 @@ final class AppState {
                     result.sourceName = TranscriptionResult.recordingDisplayTitle(for: result.createdAt)
                 }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
-                self.history.insert(result, at: 0)
-                self.originalTextByResultID[result.id] = result.text
-                self.selectedResultID = result.id
-                self.recomputeLearnedSuggestions(for: result.id)
+                self.recordCompletedResult(result, selectIfNew: true)
                 self.isTranscribing = false
                 self.activeFileName = nil
                 if next.autoCopy {
@@ -434,14 +482,123 @@ final class AppState {
         }
     }
 
-    // MARK: - Inline-Korrektur & 1-Tipp-Lernen
+    // MARK: - Inline-Korrektur, Verlauf & 1-Tipp-Lernen
+
+    private func recordCompletedResult(_ result: TranscriptionResult, selectIfNew: Bool) {
+        historySyncState.upsert(result)
+        historySyncState.trimLocalEntries(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
+        originalTextByResultID[result.id] = result.text
+        applyHistoryStateToUI(selectNewestIfAdded: selectIfNew)
+        if selectIfNew {
+            selectedResultID = result.id
+            recomputeLearnedSuggestions(for: result.id)
+        }
+        persistHistoryNow()
+    }
+
+    func loadHistory() {
+        historyLoadError = nil
+        do {
+            historySyncState = try historyStore.loadState()
+            applyHistoryStateToUI(selectNewestIfAdded: false)
+        } catch {
+            historyLoadError = "Gespeicherter Verlauf konnte nicht geladen werden (\(error.localizedDescription)). Speichern ist pausiert, bis der Verlauf erneut geladen oder gesichert und neu angelegt wird."
+        }
+    }
+
+    func backupAndResetCorruptHistory() {
+        errorMessage = nil
+        do {
+            let suffix = "sicherung-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))"
+            try historyStore.backupAndPrepareReset(suffix: suffix)
+            historyLoadError = nil
+            try historyStore.saveState(historySyncState)
+            hasPendingHistorySave = false
+            syncHistoryWithICloudIfAvailable()
+        } catch {
+            errorMessage = "Verlaufsdatei konnte nicht gesichert werden: \(error.localizedDescription)"
+        }
+    }
+
+    private func applyHistoryStateToUI(selectNewestIfAdded: Bool) {
+        let previousIDs = Set(history.map(\.id))
+        let ordered = historySyncState.orderedResults(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
+        history = ordered
+
+        let validIDs = Set(ordered.map(\.id))
+        originalTextByResultID = originalTextByResultID.filter { validIDs.contains($0.key) }
+        dismissedSuggestionIDsByResult = dismissedSuggestionIDsByResult.filter { validIDs.contains($0.key) }
+        for item in ordered where originalTextByResultID[item.id] == nil {
+            originalTextByResultID[item.id] = item.text
+        }
+
+        if selectNewestIfAdded, let newest = ordered.first, !previousIDs.contains(newest.id) {
+            selectedResultID = newest.id
+            recomputeLearnedSuggestions(for: newest.id)
+        } else if let current = selectedResultID, validIDs.contains(current) {
+            recomputeLearnedSuggestions(for: current)
+        } else if let first = ordered.first {
+            selectedResultID = first.id
+            recomputeLearnedSuggestions(for: first.id)
+        } else {
+            selectedResultID = nil
+            pendingLearnedSuggestions = []
+        }
+    }
+
+    private func persistHistoryNow() {
+        historySaveTask?.cancel()
+        historySaveTask = nil
+        hasPendingHistorySave = false
+        guard historyLoadError == nil else { return }
+        do {
+            try historyStore.saveState(historySyncState)
+        } catch {
+            errorMessage = "Verlauf konnte nicht lokal gespeichert werden: \(error.localizedDescription)"
+            return
+        }
+        syncHistoryWithICloudIfAvailable()
+    }
+
+    private func scheduleHistorySave() {
+        guard historyLoadError == nil else { return }
+        hasPendingHistorySave = true
+        historySaveTask?.cancel()
+        historySaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.persistHistoryNow()
+        }
+    }
+
+    func flushPendingHistorySave() {
+        guard hasPendingHistorySave else { return }
+        persistHistoryNow()
+    }
+
+    func deleteResult(id: UUID) {
+        guard history.contains(where: { $0.id == id }) else { return }
+        historySyncState.delete(id: id)
+        applyHistoryStateToUI(selectNewestIfAdded: false)
+        persistHistoryNow()
+    }
+
+    func clearHistory() {
+        guard !history.isEmpty else { return }
+        historySyncState.clearAll()
+        applyHistoryStateToUI(selectNewestIfAdded: false)
+        persistHistoryNow()
+    }
 
     func updateTranscriptText(for resultID: UUID, newText: String) {
         guard let idx = history.firstIndex(where: { $0.id == resultID }) else { return }
+        guard history[idx].text != newText else { return }
         if originalTextByResultID[resultID] == nil {
             originalTextByResultID[resultID] = history[idx].text
         }
         history[idx].text = newText
+        historySyncState.upsert(history[idx])
+        scheduleHistorySave()
         learnedRuleFeedback = nil
         if selectedResult?.id == resultID {
             recomputeLearnedSuggestions(for: resultID)
@@ -481,12 +638,86 @@ final class AppState {
         pendingLearnedSuggestions = candidates.filter { !dismissed.contains($0.id) }
     }
 
-    // MARK: - Wörterbuch (lokal / iCloud Drive / optional KVS)
+    // MARK: - Wörterbuch & iCloud-KVS-Sync (Mac ↔ iPhone)
 
-    private var shouldSyncKVS: Bool {
-        vocabularyLocation == .iCloudDrive
-            && !kvsPausedDueToAccountChange
-            && VocabularyKVSSync.isAvailableInCurrentProcess()
+    var hasICloudKVSEntitlement: Bool {
+        VocabularyKVSSync.hasKVSEntitlementInCurrentProcess()
+    }
+
+    func setVocabularyICloudSyncEnabled(_ enabled: Bool) {
+        isVocabularyICloudSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.macVocabICloudSyncKey)
+        if !enabled {
+            vocabAccountChangePending = false
+            vocabularyICloudStatusLabel = "Deaktiviert (nur lokal)"
+        } else {
+            syncVocabularyWithICloudIfAvailable()
+        }
+    }
+
+    func setHistoryICloudSyncEnabled(_ enabled: Bool) {
+        isHistoryICloudSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.macHistoryICloudSyncKey)
+        if !enabled {
+            historyAccountChangePending = false
+            historyICloudStatusLabel = "Deaktiviert (nur lokal)"
+        } else {
+            syncHistoryWithICloudIfAvailable()
+        }
+    }
+
+    func adoptCurrentICloudAccountForVocabulary() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.macVocabAccountTokenKey)
+        }
+        vocabAccountChangePending = false
+        isVocabularyICloudSyncEnabled = true
+        UserDefaults.standard.set(true, forKey: Self.macVocabICloudSyncKey)
+        syncVocabularyWithICloudIfAvailable()
+    }
+
+    func keepVocabularyLocalOnly() {
+        setVocabularyICloudSyncEnabled(false)
+    }
+
+    func adoptCurrentICloudAccountForHistory() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.macHistoryAccountTokenKey)
+        }
+        historyAccountChangePending = false
+        isHistoryICloudSyncEnabled = true
+        UserDefaults.standard.set(true, forKey: Self.macHistoryICloudSyncKey)
+        syncHistoryWithICloudIfAvailable()
+    }
+
+    func keepHistoryLocalOnly() {
+        setHistoryICloudSyncEnabled(false)
+    }
+
+    private func observeAppActivation() {
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncVocabularyWithICloudIfAvailable()
+                self.syncHistoryWithICloudIfAvailable()
+            }
+        }
+    }
+
+    private func observeICloudIdentityChanges() {
+        identityObserver = NotificationCenter.default.addObserver(
+            forName: .NSUbiquityIdentityDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleMacICloudAccountChanged()
+            }
+        }
     }
 
     private func observeICloudKVSSync() {
@@ -498,35 +729,91 @@ final class AppState {
             let reason = notification.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
+                    self.vocabularyICloudStatusLabel = "Lokal (iCloud-Limit erreicht)"
+                    self.historyICloudStatusLabel = "Lokal (iCloud-Limit erreicht)"
+                    return
+                }
                 if reason == NSUbiquitousKeyValueStoreAccountChange {
-                    if let saved = UserDefaults.standard.data(forKey: Self.macICloudAccountTokenKey),
-                       let current = VocabularyKVSSync.currentAccountTokenData(),
-                       saved != current {
-                        self.kvsPausedDueToAccountChange = true
-                        return
-                    }
+                    self.handleMacICloudAccountChanged()
+                    return
                 }
                 self.syncVocabularyWithICloudIfAvailable()
+                self.syncHistoryWithICloudIfAvailable()
             }
         }
     }
 
-    private func checkMacAccountMismatch() -> Bool {
+    private func handleMacICloudAccountChanged() {
+        let current = VocabularyKVSSync.currentAccountTokenData()
+        if current == nil {
+            vocabAccountChangePending = false
+            historyAccountChangePending = false
+            vocabularyICloudStatusLabel = isVocabularyICloudSyncEnabled ? "Lokal (iCloud abgemeldet)" : "Deaktiviert (nur lokal)"
+            historyICloudStatusLabel = isHistoryICloudSyncEnabled ? "Lokal (iCloud abgemeldet)" : "Deaktiviert (nur lokal)"
+            return
+        }
+        if let savedVocab = UserDefaults.standard.data(forKey: Self.macVocabAccountTokenKey),
+           savedVocab != current {
+            vocabAccountChangePending = true
+            vocabularyICloudStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+        } else {
+            vocabAccountChangePending = false
+            syncVocabularyWithICloudIfAvailable()
+        }
+        if let savedHistory = UserDefaults.standard.data(forKey: Self.macHistoryAccountTokenKey),
+           savedHistory != current {
+            historyAccountChangePending = true
+            historyICloudStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+        } else {
+            historyAccountChangePending = false
+            syncHistoryWithICloudIfAvailable()
+        }
+    }
+
+    private func checkMacVocabAccountMismatch() -> Bool {
         guard let current = VocabularyKVSSync.currentAccountTokenData() else { return false }
-        if let saved = UserDefaults.standard.data(forKey: Self.macICloudAccountTokenKey) {
+        if let saved = UserDefaults.standard.data(forKey: Self.macVocabAccountTokenKey) {
             if saved != current {
-                kvsPausedDueToAccountChange = true
+                vocabAccountChangePending = true
+                vocabularyICloudStatusLabel = "iCloud-Konto gewechselt (pausiert)"
                 return true
             }
         } else {
-            UserDefaults.standard.set(current, forKey: Self.macICloudAccountTokenKey)
+            UserDefaults.standard.set(current, forKey: Self.macVocabAccountTokenKey)
         }
         return false
     }
 
-    private func syncVocabularyWithICloudIfAvailable() {
-        guard vocabularyLoadError == nil, shouldSyncKVS else { return }
-        guard !checkMacAccountMismatch() else { return }
+    private func checkMacHistoryAccountMismatch() -> Bool {
+        guard let current = VocabularyKVSSync.currentAccountTokenData() else { return false }
+        if let saved = UserDefaults.standard.data(forKey: Self.macHistoryAccountTokenKey) {
+            if saved != current {
+                historyAccountChangePending = true
+                historyICloudStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+                return true
+            }
+        } else {
+            UserDefaults.standard.set(current, forKey: Self.macHistoryAccountTokenKey)
+        }
+        return false
+    }
+
+    func syncVocabularyWithICloudIfAvailable() {
+        guard vocabularyLoadError == nil else { return }
+        guard isVocabularyICloudSyncEnabled else {
+            vocabularyICloudStatusLabel = "Deaktiviert (nur lokal)"
+            return
+        }
+        guard VocabularyKVSSync.hasKVSEntitlementInCurrentProcess() else {
+            vocabularyICloudStatusLabel = "Nur lokal (nicht signiert)"
+            return
+        }
+        guard VocabularyKVSSync.isAvailableInCurrentProcess() else {
+            vocabularyICloudStatusLabel = "Lokal (iCloud nicht angemeldet)"
+            return
+        }
+        guard !checkMacVocabAccountMismatch() else { return }
         do {
             let currentLocal = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabularyURL)
             let outcome = try kvsSync.sync(localState: currentLocal)
@@ -539,10 +826,54 @@ final class AppState {
                 }
             }
             if let token = VocabularyKVSSync.currentAccountTokenData() {
-                UserDefaults.standard.set(token, forKey: Self.macICloudAccountTokenKey)
+                UserDefaults.standard.set(token, forKey: Self.macVocabAccountTokenKey)
             }
+            vocabularyICloudStatusLabel = "Aktiv (iCloud)"
+        } catch VocabularySyncError.payloadTooLarge(let limitKB) {
+            vocabularyICloudStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
+        } catch VocabularySyncError.unsupportedSchemaVersion {
+            vocabularyICloudStatusLabel = "Lokal (App-Update nötig)"
+        } catch VocabularySyncError.corruptRemoteData {
+            vocabularyICloudStatusLabel = "Lokal (iCloud-Daten unlesbar)"
         } catch {
-            // Direkt lokaler Fallback ohne Datenverlust.
+            vocabularyICloudStatusLabel = "Lokal (Abgleich ausstehend)"
+        }
+    }
+
+    func syncHistoryWithICloudIfAvailable() {
+        guard historyLoadError == nil else { return }
+        guard isHistoryICloudSyncEnabled else {
+            historyICloudStatusLabel = "Deaktiviert (nur lokal)"
+            return
+        }
+        guard VocabularyKVSSync.hasKVSEntitlementInCurrentProcess() else {
+            historyICloudStatusLabel = "Nur lokal (nicht signiert)"
+            return
+        }
+        guard VocabularyKVSSync.isAvailableInCurrentProcess() else {
+            historyICloudStatusLabel = "Lokal (iCloud nicht angemeldet)"
+            return
+        }
+        guard !checkMacHistoryAccountMismatch() else { return }
+        do {
+            let outcome = try historySync.sync(localState: historySyncState)
+            if outcome.didChangeLocal {
+                try historyStore.saveState(outcome.merged)
+                historySyncState = outcome.merged
+                applyHistoryStateToUI(selectNewestIfAdded: true)
+            }
+            if let token = VocabularyKVSSync.currentAccountTokenData() {
+                UserDefaults.standard.set(token, forKey: Self.macHistoryAccountTokenKey)
+            }
+            historyICloudStatusLabel = "Aktiv (iCloud)"
+        } catch TranscriptHistoryError.fileTooLarge(let limitKB) {
+            historyICloudStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
+        } catch TranscriptHistoryError.unsupportedSchemaVersion {
+            historyICloudStatusLabel = "Lokal (App-Update nötig)"
+        } catch TranscriptHistoryError.corruptData {
+            historyICloudStatusLabel = "Lokal (iCloud-Daten unlesbar)"
+        } catch {
+            historyICloudStatusLabel = "Lokal (Abgleich ausstehend)"
         }
     }
 
@@ -552,18 +883,7 @@ final class AppState {
         try VocabularyKVSSync.saveLocalState(nextState, vocabularyURL: vocabularyURL)
         vocabularySyncState = nextState
         vocabulary = nextState.vocabulary
-        if shouldSyncKVS && !checkMacAccountMismatch() {
-            if let outcome = try? kvsSync.sync(localState: nextState) {
-                if outcome.didChangeLocal {
-                    try? VocabularyKVSSync.saveLocalState(outcome.merged, vocabularyURL: vocabularyURL)
-                    vocabularySyncState = outcome.merged
-                    vocabulary = outcome.merged.vocabulary
-                }
-                if let token = VocabularyKVSSync.currentAccountTokenData() {
-                    UserDefaults.standard.set(token, forKey: Self.macICloudAccountTokenKey)
-                }
-            }
-        }
+        syncVocabularyWithICloudIfAvailable()
     }
 
     func reloadVocabulary() {
@@ -605,10 +925,7 @@ final class AppState {
             vocabularyLoadError = nil
             lastRemovedRule = nil
             UserDefaults.standard.set(newLocation.rawValue, forKey: "wortlaut.vocabularyLocation")
-            if newLocation == .iCloudDrive {
-                kvsPausedDueToAccountChange = false
-                syncVocabularyWithICloudIfAvailable()
-            }
+            syncVocabularyWithICloudIfAvailable()
         } catch {
             vocabularyErrorMessage = "Speicherort konnte nicht gewechselt werden: \(error.localizedDescription)"
         }
@@ -828,10 +1145,7 @@ final class AppState {
             },
             onResult: { [weak self] result in
                 await MainActor.run {
-                    self?.history.insert(result, at: 0)
-                    if self?.selectedResultID == nil {
-                        self?.selectedResultID = result.id
-                    }
+                    self?.recordCompletedResult(result, selectIfNew: self?.selectedResultID == nil)
                 }
             },
             onError: { [weak self] message in
@@ -856,6 +1170,7 @@ final class AppState {
     }
 
     func shutdownAndWait() async {
+        flushPendingHistorySave()
         cancelRecording()
         autoCopyResetTask?.cancel()
         autoCopyResetTask = nil

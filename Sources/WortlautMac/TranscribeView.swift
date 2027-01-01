@@ -7,6 +7,7 @@ struct TranscribeView: View {
     @Bindable var state: AppState
     @State private var isDropTargeted = false
     @State private var copiedID: UUID?
+    @State private var showClearHistoryConfirm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -34,6 +35,47 @@ struct TranscribeView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let historyErr = state.historyLoadError {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(historyErr)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                    HStack(spacing: 12) {
+                        Button("Erneut laden") {
+                            state.loadHistory()
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button("Sichern und neu anlegen", role: .destructive) {
+                            state.backupAndResetCorruptHistory()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if state.historyAccountChangePending {
+                HStack(spacing: 12) {
+                    Text("Apple-iCloud-Konto gewechselt – Verlaufsabgleich zum Schutz Ihrer Transkripte pausiert.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Verlauf lokal behalten") {
+                        state.keepHistoryLocalOnly()
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Verlauf abgleichen") {
+                        state.adoptCurrentICloudAccountForHistory()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
             recordingBar
@@ -111,6 +153,15 @@ struct TranscribeView: View {
 
             Spacer()
 
+            Toggle("Verlauf über iCloud (iPhone ↔ Mac)", isOn: Binding(
+                get: { state.isHistoryICloudSyncEnabled },
+                set: { state.setHistoryICloudSyncEnabled($0) }
+            ))
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .disabled(!state.hasICloudKVSEntitlement)
+            .help(state.historyICloudStatusLabel)
+
             Toggle("Nach Aufnahme automatisch kopieren", isOn: Binding(
                 get: { state.autoCopyRecording },
                 set: { state.setAutoCopyRecording($0) }
@@ -171,23 +222,60 @@ struct TranscribeView: View {
     @ViewBuilder
     private var resultArea: some View {
         HStack(alignment: .top, spacing: 20) {
-            if state.history.count > 1 {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Verlauf (\(state.history.count))")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Leeren") {
+                        showClearHistoryConfirm = true
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
                 List(state.history, selection: $state.selectedResultID) { item in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.sourceName)
-                            .font(.callout.weight(.medium))
-                            .lineLimit(1)
-                        Text("\(item.detectedLanguage.uppercased()) · \(item.durationMs) ms")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                    HStack(spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.sourceName)
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1)
+                            Text(item.text)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Button {
+                            state.deleteResult(id: item.id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("\(item.sourceName) löschen")
                     }
                     .padding(.vertical, 2)
                     .tag(item.id)
                 }
                 .listStyle(.plain)
-                .frame(width: 210)
-                .accessibilityLabel("Transkribierte Aufnahmen dieser Sitzung")
+                .accessibilityLabel("Gespeicherte Transkripte")
+            }
+            .frame(width: 230)
+            .confirmationDialog(
+                "Gesamten Verlauf löschen?",
+                isPresented: $showClearHistoryConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Verlauf löschen", role: .destructive) {
+                    state.clearHistory()
+                }
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Die gespeicherten Transkripte werden entfernt.")
             }
 
             if let result = state.selectedResult {

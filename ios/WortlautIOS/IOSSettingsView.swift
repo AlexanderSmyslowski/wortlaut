@@ -73,7 +73,7 @@ struct IOSSettingsView: View {
 
                 Section {
                     Toggle(
-                        "iCloud-Wörterbuch abgleichen",
+                        "Wörterbuch über iCloud synchronisieren",
                         isOn: Binding(
                             get: { appState.isICloudSyncEnabled },
                             set: { appState.setICloudSyncEnabled($0) }
@@ -81,8 +81,42 @@ struct IOSSettingsView: View {
                     )
                     .frame(minHeight: 44)
 
-                    LabeledContent("Status", value: appState.iCloudSyncStatusLabel)
+                    LabeledContent("Wörterbuch-Status", value: appState.iCloudSyncStatusLabel)
                         .frame(minHeight: 44)
+
+                    Toggle(
+                        "Verlauf über iCloud synchronisieren",
+                        isOn: Binding(
+                            get: { appState.isHistoryICloudSyncEnabled },
+                            set: { appState.setHistoryICloudSyncEnabled($0) }
+                        )
+                    )
+                    .frame(minHeight: 44)
+
+                    LabeledContent("Verlaufs-Status", value: appState.historyICloudSyncStatusLabel)
+                        .frame(minHeight: 44)
+
+                    if appState.iCloudHistoryAccountChangePending {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Das Apple-iCloud-Konto wurde gewechselt. Der Verlaufsabgleich ist pausiert, damit Ihre Transkripte nicht ungefragt übertragen werden.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Button("Verlauf lokal behalten") {
+                                    appState.keepHistoryLocalOnly()
+                                }
+                                .frame(minHeight: 44)
+                                .buttonStyle(.bordered)
+
+                                Button("Verlauf abgleichen") {
+                                    appState.adoptCurrentICloudAccountForHistory()
+                                }
+                                .frame(minHeight: 44)
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
 
                     if let status = appState.settingsStatusMessage {
                         Text(status)
@@ -113,9 +147,18 @@ struct IOSSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Sichern & Wiederherstellen")
+                    Text("iCloud-Abgleich & Sicherung")
                 } footer: {
-                    Text("Für eigene Backups oder die Übernahme einer Datei können Sie hier jederzeit eine vocabulary.json importieren oder exportieren.")
+                    Text("Standardmäßig bleibt alles zu 100 % lokal auf diesem iPhone. Erst bei aktivem Opt-in gleicht Wortlaut über Ihren privaten Apple-iCloud-Speicher ab (Standard-iCloud-Schutz, noch keine Ende-zu-Ende-Verschlüsselung – bitte keine sensiblen Kundendaten oder Passwörter abgleichen). Audiodateien verlassen Ihr Gerät niemals.")
+                }
+
+                Section("Datenschutz & Quellcode") {
+                    if let privacyURL = URL(string: "https://github.com/AlexanderSmyslowski/wortlaut/blob/main/docs/privacy.md") {
+                        Link(destination: privacyURL) {
+                            Label("Datenschutzerklärung öffnen", systemImage: "hand.raised")
+                                .frame(minHeight: 44)
+                        }
+                    }
                 }
             }
             .navigationTitle("Einstellungen")

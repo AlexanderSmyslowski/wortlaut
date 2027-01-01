@@ -11,7 +11,11 @@ final class IOSAppState {
     private static let languageKey = "wortlaut.ios.language"
     private static let formatKey = "wortlaut.ios.format"
     private static let iCloudSyncEnabledKey = "wortlaut.ios.icloudSyncEnabled"
-    private static let iCloudAccountTokenKey = "wortlaut.ios.icloudAccountToken"
+    private static let historyICloudSyncEnabledKey = "wortlaut.ios.historyICloudSyncEnabled"
+    private static let vocabAccountTokenKey = "wortlaut.ios.vocabAccountToken"
+    private static let historyAccountTokenKey = "wortlaut.ios.historyAccountToken"
+    private static let publishedResultIDKey = "wortlaut.ios.keyboardPublishedResultID"
+    private static let publishedBridgeIDKey = "wortlaut.ios.keyboardPublishedBridgeID"
 
     struct KeyboardRequest: Equatable, Sendable {
         let id: UUID
@@ -69,9 +73,12 @@ final class IOSAppState {
     var vocabularyErrorMessage: String?
     var vocabularyStatusMessage: String?
     var deletedRuleForUndo: VocabRule?
-    var isICloudSyncEnabled: Bool = true
-    var iCloudAccountChangedPendingDecision: Bool = false
-    var iCloudSyncStatusLabel: String = "Aktiv (iCloud)"
+    var isICloudSyncEnabled: Bool = false
+    var isHistoryICloudSyncEnabled: Bool = false
+    var iCloudVocabAccountChangePending: Bool = false
+    var iCloudHistoryAccountChangePending: Bool = false
+    var iCloudSyncStatusLabel: String = "Deaktiviert (nur lokal)"
+    var historyICloudSyncStatusLabel: String = "Deaktiviert (nur lokal)"
     var settingsStatusMessage: String?
     var settingsErrorMessage: String?
 
@@ -86,6 +93,7 @@ final class IOSAppState {
 
     var results: [TranscriptionResult] = []
     var selectedResultID: UUID?
+    var historyLoadError: String?
     var selectedTab: Int = 0
     /// Nur eine explizit bestätigte Tastatur-Anfrage übernimmt ihr eigenes Ergebnis in die Tastatur-Brücke.
     var preparedKeyboardRequest: KeyboardRequest?
@@ -103,7 +111,10 @@ final class IOSAppState {
     private let engine = AppleSpeechEngine()
     private let recorder = AudioRecorder()
     private let kvsSync = VocabularyKVSSync()
+    private let historyStore = TranscriptHistoryStore()
+    private let historySync = TranscriptHistoryKVSSync()
     private var vocabularySyncState = VocabularySyncState()
+    private var historySyncState = TranscriptHistorySyncState()
     @ObservationIgnored nonisolated(unsafe) private var kvsObserver: NSObjectProtocol?
 
     private var recordingTimerTask: Task<Void, Never>?
@@ -118,6 +129,8 @@ final class IOSAppState {
     private var activeInboxPaths: Set<String> = []
     private var copyResetTask: Task<Void, Never>?
     private var keyboardEditSyncTask: Task<Void, Never>?
+    private var historySaveTask: Task<Void, Never>?
+    private var hasPendingHistorySave: Bool = false
     private var publishedKeyboardBridgeID: UUID?
     private var hasPendingKeyboardEditSync: Bool = false
 
@@ -169,13 +182,35 @@ final class IOSAppState {
         if UserDefaults.standard.object(forKey: Self.iCloudSyncEnabledKey) != nil {
             self.isICloudSyncEnabled = UserDefaults.standard.bool(forKey: Self.iCloudSyncEnabledKey)
         } else {
-            self.isICloudSyncEnabled = true
+            self.isICloudSyncEnabled = false
+        }
+
+        if UserDefaults.standard.object(forKey: Self.historyICloudSyncEnabledKey) != nil {
+            self.isHistoryICloudSyncEnabled = UserDefaults.standard.bool(forKey: Self.historyICloudSyncEnabledKey)
+        } else {
+            self.isHistoryICloudSyncEnabled = false
+        }
+
+        if UserDefaults.standard.data(forKey: Self.vocabAccountTokenKey) == nil,
+           let legacyToken = UserDefaults.standard.data(forKey: "wortlaut.ios.icloudAccountToken") {
+            UserDefaults.standard.set(legacyToken, forKey: Self.vocabAccountTokenKey)
+            UserDefaults.standard.removeObject(forKey: "wortlaut.ios.icloudAccountToken")
+        }
+
+        if let pubResultRaw = UserDefaults.standard.string(forKey: Self.publishedResultIDKey),
+           let pubBridgeRaw = UserDefaults.standard.string(forKey: Self.publishedBridgeIDKey),
+           let pubResult = UUID(uuidString: pubResultRaw),
+           let pubBridge = UUID(uuidString: pubBridgeRaw) {
+            self.keyboardPublishedResultID = pubResult
+            self.publishedKeyboardBridgeID = pubBridge
         }
 
         loadVocabulary()
+        loadHistory()
         observeAudioInterruptions()
         observeICloudKVSSync()
         syncVocabularyWithICloud()
+        syncHistoryWithICloud()
     }
 
     deinit {
@@ -215,6 +250,7 @@ final class IOSAppState {
                 guard let self else { return }
                 if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
                     self.iCloudSyncStatusLabel = "Lokal (iCloud-Limit erreicht)"
+                    self.historyICloudSyncStatusLabel = "Lokal (iCloud-Limit erreicht)"
                     return
                 }
                 if reason == NSUbiquitousKeyValueStoreAccountChange {
@@ -222,44 +258,65 @@ final class IOSAppState {
                     return
                 }
                 self.syncVocabularyWithICloud()
+                self.syncHistoryWithICloud()
             }
         }
     }
 
     private func handleICloudAccountChanged() {
         let currentToken = VocabularyKVSSync.currentAccountTokenData()
-        let savedToken = UserDefaults.standard.data(forKey: Self.iCloudAccountTokenKey)
         if currentToken == nil {
-            iCloudAccountChangedPendingDecision = false
+            iCloudVocabAccountChangePending = false
+            iCloudHistoryAccountChangePending = false
             iCloudSyncStatusLabel = isICloudSyncEnabled ? "Lokal (iCloud abgemeldet)" : "Deaktiviert (nur lokal)"
+            historyICloudSyncStatusLabel = isHistoryICloudSyncEnabled ? "Lokal (iCloud abgemeldet)" : "Deaktiviert (nur lokal)"
             return
         }
-        if let savedToken, savedToken != currentToken {
-            // Niemals Wörterbuch-Daten oder Löschmarken von Konto A still in Konto B hochladen!
-            iCloudAccountChangedPendingDecision = true
+        if let savedVocabToken = UserDefaults.standard.data(forKey: Self.vocabAccountTokenKey),
+           savedVocabToken != currentToken {
+            iCloudVocabAccountChangePending = true
             iCloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
-            return
+        } else {
+            iCloudVocabAccountChangePending = false
+            syncVocabularyWithICloud()
         }
-        iCloudAccountChangedPendingDecision = false
-        syncVocabularyWithICloud()
+        if let savedHistoryToken = UserDefaults.standard.data(forKey: Self.historyAccountTokenKey),
+           savedHistoryToken != currentToken {
+            iCloudHistoryAccountChangePending = true
+            historyICloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+        } else {
+            iCloudHistoryAccountChangePending = false
+            syncHistoryWithICloud()
+        }
     }
 
     func setICloudSyncEnabled(_ enabled: Bool) {
         isICloudSyncEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.iCloudSyncEnabledKey)
         if !enabled {
-            iCloudAccountChangedPendingDecision = false
+            iCloudVocabAccountChangePending = false
             iCloudSyncStatusLabel = "Deaktiviert (nur lokal)"
         } else {
             syncVocabularyWithICloud()
         }
     }
 
-    func adoptCurrentICloudAccountAndSync() {
-        if let token = VocabularyKVSSync.currentAccountTokenData() {
-            UserDefaults.standard.set(token, forKey: Self.iCloudAccountTokenKey)
+    func setHistoryICloudSyncEnabled(_ enabled: Bool) {
+        isHistoryICloudSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.historyICloudSyncEnabledKey)
+        if !enabled {
+            iCloudHistoryAccountChangePending = false
+            historyICloudSyncStatusLabel = "Deaktiviert (nur lokal)"
+        } else {
+            syncHistoryWithICloud()
         }
-        iCloudAccountChangedPendingDecision = false
+    }
+
+    func adoptCurrentICloudAccountForVocabulary() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.vocabAccountTokenKey)
+        }
+        iCloudVocabAccountChangePending = false
         isICloudSyncEnabled = true
         UserDefaults.standard.set(true, forKey: Self.iCloudSyncEnabledKey)
         syncVocabularyWithICloud()
@@ -269,15 +326,214 @@ final class IOSAppState {
         setICloudSyncEnabled(false)
     }
 
+    func adoptCurrentICloudAccountForHistory() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.historyAccountTokenKey)
+        }
+        iCloudHistoryAccountChangePending = false
+        isHistoryICloudSyncEnabled = true
+        UserDefaults.standard.set(true, forKey: Self.historyICloudSyncEnabledKey)
+        syncHistoryWithICloud()
+    }
+
+    func keepHistoryLocalOnly() {
+        setHistoryICloudSyncEnabled(false)
+    }
+
+    private func clearKeyboardBridgeMapping(ifMatching bridgeID: UUID) {
+        do {
+            _ = try KeyboardBridge.appGroup().clearLatestResult(ifMatching: bridgeID)
+            setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+        } catch {
+            // Bei vorübergehendem Dateikoordinator-Fehler Zuordnung behalten, damit beim nächsten Abgleich erneut aufgeräumt wird.
+        }
+    }
+
+    private func setPublishedKeyboardMapping(resultID: UUID?, bridgeID: UUID?) {
+        keyboardPublishedResultID = resultID
+        publishedKeyboardBridgeID = bridgeID
+        if let resultID, let bridgeID {
+            UserDefaults.standard.set(resultID.uuidString, forKey: Self.publishedResultIDKey)
+            UserDefaults.standard.set(bridgeID.uuidString, forKey: Self.publishedBridgeIDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.publishedResultIDKey)
+            UserDefaults.standard.removeObject(forKey: Self.publishedBridgeIDKey)
+        }
+    }
+
     func handleAppBecameActive() {
         processSharedInbox()
         syncVocabularyWithICloud()
+        syncHistoryWithICloud()
     }
 
     func handleAppMovedToBackground() {
+        flushPendingHistorySave()
         flushKeyboardEditSyncIfNeeded()
         preparedKeyboardRequest = nil
         handleRecordingInterrupted()
+    }
+
+    // MARK: - Lokaler Verlauf & optionaler iCloud-KVS-Abgleich
+
+    func loadHistory() {
+        historyLoadError = nil
+        do {
+            historySyncState = try historyStore.loadState()
+            applyHistoryStateToUI(selectNewestIfAdded: false)
+        } catch {
+            historyLoadError = "Gespeicherter Verlauf konnte nicht geladen werden (\(error.localizedDescription)). Automatische Speicherung ist pausiert, bis Sie den Verlauf erneut laden oder sichern und neu starten."
+        }
+    }
+
+    private func applyHistoryStateToUI(selectNewestIfAdded: Bool) {
+        let previousIDs = Set(results.map(\.id))
+        let ordered = historySyncState.orderedResults(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
+        results = ordered
+
+        let validIDs = Set(ordered.map(\.id))
+        originalTextByResultID = originalTextByResultID.filter { validIDs.contains($0.key) }
+        dismissedSuggestionIDsByResult = dismissedSuggestionIDsByResult.filter { validIDs.contains($0.key) }
+        for item in ordered where originalTextByResultID[item.id] == nil {
+            originalTextByResultID[item.id] = item.text
+        }
+
+        // Falls ein zuvor für die Tastatur freigegebenes Transkript (lokal oder remote vom Mac) gelöscht wurde,
+        // muss es sofort aus der Tastatur-Brücke entfernt werden (auch nach App-Neustart).
+        if let pubID = keyboardPublishedResultID, let bridgeID = publishedKeyboardBridgeID {
+            if historySyncState.tombstones[pubID] != nil || !validIDs.contains(pubID) {
+                keyboardEditSyncTask?.cancel()
+                keyboardEditSyncTask = nil
+                hasPendingKeyboardEditSync = false
+                clearKeyboardBridgeMapping(ifMatching: bridgeID)
+            }
+        }
+
+        if selectNewestIfAdded, let newest = ordered.first, !previousIDs.contains(newest.id) {
+            selectResult(id: newest.id)
+        } else if let current = selectedResultID, validIDs.contains(current) {
+            selectResult(id: current)
+        } else if let first = ordered.first {
+            selectResult(id: first.id)
+        } else {
+            selectedResultID = nil
+            pendingLearnedSuggestions = []
+        }
+    }
+
+    func syncHistoryWithICloud() {
+        guard historyLoadError == nil else { return }
+        guard isHistoryICloudSyncEnabled else {
+            historyICloudSyncStatusLabel = "Deaktiviert (nur lokal)"
+            return
+        }
+        guard VocabularyKVSSync.isAvailableInCurrentProcess() else {
+            historyICloudSyncStatusLabel = "Lokal (iCloud nicht angemeldet)"
+            return
+        }
+        if checkHistoryAccountMismatchBeforeSync() {
+            return
+        }
+
+        do {
+            let outcome = try historySync.sync(localState: historySyncState)
+            if outcome.didChangeLocal {
+                try historyStore.saveState(outcome.merged)
+                historySyncState = outcome.merged
+                applyHistoryStateToUI(selectNewestIfAdded: true)
+            }
+            recordHistoryAccountTokenIfAvailable()
+            historyICloudSyncStatusLabel = "Aktiv (iCloud)"
+        } catch TranscriptHistoryError.fileTooLarge(let limitKB) {
+            historyICloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
+        } catch TranscriptHistoryError.unsupportedSchemaVersion {
+            historyICloudSyncStatusLabel = "Lokal (App-Update für iCloud nötig)"
+        } catch TranscriptHistoryError.corruptData {
+            historyICloudSyncStatusLabel = "Lokal (iCloud-Daten unlesbar)"
+        } catch {
+            historyICloudSyncStatusLabel = "Lokal (Abgleich ausstehend)"
+        }
+    }
+
+    func backupAndResetCorruptHistory() {
+        errorMessage = nil
+        do {
+            let suffix = "backup-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))"
+            try historyStore.backupAndPrepareReset(suffix: suffix)
+            historyLoadError = nil
+            try historyStore.saveState(historySyncState)
+            hasPendingHistorySave = false
+            statusMessage = "Verlaufsdatei wurde gesichert und neu angelegt."
+            syncHistoryWithICloud()
+        } catch {
+            errorMessage = "Verlaufsdatei konnte nicht gesichert werden: \(error.localizedDescription)"
+        }
+    }
+
+    private func persistHistoryNow() {
+        historySaveTask?.cancel()
+        historySaveTask = nil
+        hasPendingHistorySave = false
+        guard historyLoadError == nil else { return }
+        do {
+            try historyStore.saveState(historySyncState)
+        } catch {
+            errorMessage = "Verlauf konnte nicht lokal gespeichert werden: \(error.localizedDescription)"
+            return
+        }
+        syncHistoryWithICloud()
+    }
+
+    private func scheduleHistorySave() {
+        guard historyLoadError == nil else { return }
+        hasPendingHistorySave = true
+        historySaveTask?.cancel()
+        historySaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.persistHistoryNow()
+        }
+    }
+
+    func flushPendingHistorySave() {
+        guard hasPendingHistorySave else { return }
+        persistHistoryNow()
+    }
+
+    func deleteResult(id: UUID) {
+        guard results.contains(where: { $0.id == id }) else { return }
+        if copiedResultID == id {
+            copiedResultID = nil
+        }
+        if keyboardPublishedResultID == id {
+            keyboardEditSyncTask?.cancel()
+            keyboardEditSyncTask = nil
+            hasPendingKeyboardEditSync = false
+            if let bridgeID = publishedKeyboardBridgeID {
+                clearKeyboardBridgeMapping(ifMatching: bridgeID)
+            } else {
+                setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+            }
+        }
+        historySyncState.delete(id: id)
+        applyHistoryStateToUI(selectNewestIfAdded: false)
+        persistHistoryNow()
+    }
+
+    func clearHistory() {
+        guard !results.isEmpty else { return }
+        keyboardEditSyncTask?.cancel()
+        keyboardEditSyncTask = nil
+        hasPendingKeyboardEditSync = false
+        if let bridgeID = publishedKeyboardBridgeID {
+            clearKeyboardBridgeMapping(ifMatching: bridgeID)
+        } else {
+            setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
+        }
+        copiedResultID = nil
+        historySyncState.clearAll()
+        applyHistoryStateToUI(selectNewestIfAdded: false)
+        persistHistoryNow()
     }
 
     private func handleRecordingInterrupted() {
@@ -517,8 +773,7 @@ final class IOSAppState {
                 createdAt: Date()
             )
             try bridge.saveResult(payload)
-            keyboardPublishedResultID = result.id
-            publishedKeyboardBridgeID = bridgeID
+            setPublishedKeyboardMapping(resultID: result.id, bridgeID: bridgeID)
             hasPendingKeyboardEditSync = false
             statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
         } catch {
@@ -665,17 +920,12 @@ final class IOSAppState {
                     inbox.removeItem(at: orig)
                     self.activeInboxPaths.remove(orig.standardizedFileURL.path)
                 }
-                self.results.insert(result, at: 0)
-                if self.results.count > 50 {
-                    let dropped = self.results.suffix(from: 50)
-                    for item in dropped {
-                        self.originalTextByResultID.removeValue(forKey: item.id)
-                        self.dismissedSuggestionIDsByResult.removeValue(forKey: item.id)
-                    }
-                    self.results.removeLast(self.results.count - 50)
-                }
+                self.historySyncState.upsert(result)
+                self.historySyncState.trimLocalEntries(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
                 self.originalTextByResultID[result.id] = result.text
+                self.applyHistoryStateToUI(selectNewestIfAdded: true)
                 self.selectResult(id: result.id)
+                self.persistHistoryNow()
 
                 if job.publishToKeyboard {
                     do {
@@ -688,8 +938,7 @@ final class IOSAppState {
                             createdAt: result.createdAt
                         )
                         try bridge.saveResult(payload)
-                        self.keyboardPublishedResultID = result.id
-                        self.publishedKeyboardBridgeID = bridgeID
+                        self.setPublishedKeyboardMapping(resultID: result.id, bridgeID: bridgeID)
                         self.hasPendingKeyboardEditSync = false
                         self.statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
                     } catch {
@@ -743,6 +992,8 @@ final class IOSAppState {
             originalTextByResultID[resultID] = results[idx].text
         }
         results[idx].text = newText
+        historySyncState.upsert(results[idx])
+        scheduleHistorySave()
         if selectedResult?.id == resultID {
             recomputeLearnedSuggestions(for: resultID)
         }
@@ -753,6 +1004,7 @@ final class IOSAppState {
     }
 
     func finishEditingTranscript(for resultID: UUID) {
+        flushPendingHistorySave()
         if keyboardPublishedResultID == resultID, hasPendingKeyboardEditSync {
             flushKeyboardEditSyncIfNeeded()
         }
@@ -795,9 +1047,7 @@ final class IOSAppState {
             let bridge = try KeyboardBridge.appGroup()
             let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
-                _ = try? bridge.clearLatestResult(ifMatching: expectedBridgeID)
-                keyboardPublishedResultID = nil
-                publishedKeyboardBridgeID = nil
+                clearKeyboardBridgeMapping(ifMatching: expectedBridgeID)
                 hasPendingKeyboardEditSync = false
                 return
             }
@@ -813,10 +1063,9 @@ final class IOSAppState {
             // Wurde der Text in der Tastatur gelöscht oder ersetzt, niemals wiederbeleben!
             let didReplace = try bridge.replaceResult(payload, ifMatching: expectedBridgeID)
             if didReplace {
-                publishedKeyboardBridgeID = updatedBridgeID
+                setPublishedKeyboardMapping(resultID: resultID, bridgeID: updatedBridgeID)
             } else {
-                keyboardPublishedResultID = nil
-                publishedKeyboardBridgeID = nil
+                setPublishedKeyboardMapping(resultID: nil, bridgeID: nil)
             }
             hasPendingKeyboardEditSync = false
         } catch {
@@ -931,22 +1180,44 @@ final class IOSAppState {
         guard let currentToken = VocabularyKVSSync.currentAccountTokenData() else {
             return false
         }
-        if let savedToken = UserDefaults.standard.data(forKey: Self.iCloudAccountTokenKey) {
+        if let savedToken = UserDefaults.standard.data(forKey: Self.vocabAccountTokenKey) {
             if savedToken != currentToken {
-                iCloudAccountChangedPendingDecision = true
+                iCloudVocabAccountChangePending = true
                 iCloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
                 return true
             }
         } else {
             // Konto-Token sofort beim ersten Kontakt sichern (auch falls der erste Sync offline fehlschlägt).
-            UserDefaults.standard.set(currentToken, forKey: Self.iCloudAccountTokenKey)
+            UserDefaults.standard.set(currentToken, forKey: Self.vocabAccountTokenKey)
         }
         return false
     }
 
     private func recordCurrentAccountTokenIfAvailable() {
         if let token = VocabularyKVSSync.currentAccountTokenData() {
-            UserDefaults.standard.set(token, forKey: Self.iCloudAccountTokenKey)
+            UserDefaults.standard.set(token, forKey: Self.vocabAccountTokenKey)
+        }
+    }
+
+    private func checkHistoryAccountMismatchBeforeSync() -> Bool {
+        guard let currentToken = VocabularyKVSSync.currentAccountTokenData() else {
+            return false
+        }
+        if let savedToken = UserDefaults.standard.data(forKey: Self.historyAccountTokenKey) {
+            if savedToken != currentToken {
+                iCloudHistoryAccountChangePending = true
+                historyICloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+                return true
+            }
+        } else {
+            UserDefaults.standard.set(currentToken, forKey: Self.historyAccountTokenKey)
+        }
+        return false
+    }
+
+    private func recordHistoryAccountTokenIfAvailable() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.historyAccountTokenKey)
         }
     }
 

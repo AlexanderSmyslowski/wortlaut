@@ -33,6 +33,8 @@ struct WortlautIOSApp: App {
                 switch newPhase {
                 case .active:
                     appState.handleAppBecameActive()
+                case .inactive:
+                    appState.flushPendingHistorySave()
                 case .background:
                     appState.handleAppMovedToBackground()
                 default:

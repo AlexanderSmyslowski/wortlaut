@@ -282,9 +282,16 @@ public struct VocabularySyncState: Codable, Equatable, Sendable {
     }
 }
 
+/// Ergebnis beim Lesen eines Schlüssels aus dem Key-Value-Speicher (unterscheidet fehlend vs. falscher Datentyp).
+public enum KeyValueReadResult: Equatable, Sendable {
+    case missing
+    case data(Data)
+    case unexpectedType
+}
+
 /// Abstrahiert den iCloud Key-Value-Speicher, damit Sync-Logik auch deterministisch in Unit-Tests prüfbar ist.
 public protocol KeyValueSyncBackend: Sendable {
-    func readData(forKey key: String) -> Data?
+    func readEntry(forKey key: String) -> KeyValueReadResult
     func writeData(_ data: Data, forKey key: String)
     func synchronize() -> Bool
 }
@@ -297,8 +304,14 @@ public final class AppleUbiquitousKVBackend: KeyValueSyncBackend, @unchecked Sen
         self.store = store
     }
 
-    public func readData(forKey key: String) -> Data? {
-        store.data(forKey: key)
+    public func readEntry(forKey key: String) -> KeyValueReadResult {
+        guard let obj = store.object(forKey: key) else {
+            return .missing
+        }
+        if let data = obj as? Data {
+            return .data(data)
+        }
+        return .unexpectedType
     }
 
     public func writeData(_ data: Data, forKey key: String) {
@@ -331,12 +344,9 @@ public struct VocabularyKVSSync: Sendable {
         return try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
     }
 
-    /// Prüft ehrlich, ob iCloud-KVS in diesem Prozess tatsächlich nutzbar ist
-    /// (iCloud-Konto angemeldet und auf macOS zusätzlich das KVS-Entitlement vorhanden).
-    public static func isAvailableInCurrentProcess() -> Bool {
-        guard FileManager.default.ubiquityIdentityToken != nil else {
-            return false
-        }
+    /// Prüft unabhängig vom aktuellen iCloud-Anmeldestatus, ob der Prozess das KVS-Entitlement besitzt
+    /// (damit Beobachter auf macOS auch vor einer späteren iCloud-Anmeldung registriert werden können).
+    public static func hasKVSEntitlementInCurrentProcess() -> Bool {
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else {
             return false
@@ -353,6 +363,15 @@ public struct VocabularyKVSSync: Sendable {
         #else
         return true
         #endif
+    }
+
+    /// Prüft ehrlich, ob iCloud-KVS in diesem Prozess tatsächlich nutzbar ist
+    /// (iCloud-Konto angemeldet und auf macOS zusätzlich das KVS-Entitlement vorhanden).
+    public static func isAvailableInCurrentProcess() -> Bool {
+        guard hasKVSEntitlementInCurrentProcess() else {
+            return false
+        }
+        return FileManager.default.ubiquityIdentityToken != nil
     }
 
     private static func makeEncoder() -> JSONEncoder {
@@ -391,8 +410,14 @@ public struct VocabularyKVSSync: Sendable {
         guard backend.synchronize() else {
             throw VocabularySyncError.kvsUnavailable
         }
-        guard let data = backend.readData(forKey: Self.storageKey) else {
+        let data: Data
+        switch backend.readEntry(forKey: Self.storageKey) {
+        case .missing:
             return nil
+        case .unexpectedType:
+            throw VocabularySyncError.corruptRemoteData("Unerwarteter Datentyp im iCloud-Schlüssel.")
+        case .data(let raw):
+            data = raw
         }
         guard !data.isEmpty else {
             throw VocabularySyncError.corruptRemoteData("Leere iCloud-Wörterbuchdaten.")

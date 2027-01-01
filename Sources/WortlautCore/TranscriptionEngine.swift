@@ -95,7 +95,7 @@ public struct TranscriptionRequest: Sendable {
     }
 }
 
-public struct TranscriptionResult: Identifiable, Equatable, Sendable {
+public struct TranscriptionResult: Identifiable, Equatable, Codable, Sendable {
     public var id: UUID
     public var sourceName: String
     public var text: String
