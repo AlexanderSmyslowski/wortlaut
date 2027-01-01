@@ -6,6 +6,7 @@ struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
     @State private var showClearHistoryConfirm = false
+    @State private var focusedResultID: UUID?
     @FocusState private var isTranscriptFocused: Bool
 
     private static let importTypes: [UTType] = [
@@ -23,14 +24,6 @@ struct IOSTranscribeView: View {
                 if let error = appState.errorMessage {
                     messageBanner(text: error, isError: true) {
                         appState.errorMessage = nil
-                    }
-                } else if let kbReq = appState.preparedKeyboardRequest {
-                    messageBanner(
-                        text: "Tastatur-Diktat vorbereitet (\(kbReq.language.label)). Tippen Sie unten auf „Aufnahme starten“, um den Text für die Wortlaut-Tastatur aufzunehmen.",
-                        isError: false
-                    ) {
-                        appState.preparedKeyboardRequest = nil
-                        appState.statusMessage = nil
                     }
                 } else if let status = appState.statusMessage {
                     messageBanner(text: status, isError: false) {
@@ -56,20 +49,33 @@ struct IOSTranscribeView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Fertig") {
+                        let editingID = focusedResultID ?? appState.selectedResult?.id
+                        focusedResultID = nil
                         isTranscriptFocused = false
-                        if let id = appState.selectedResult?.id {
-                            appState.finishEditingTranscript(for: id)
+                        if let editingID {
+                            appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
                         }
                     }
                     .fontWeight(.semibold)
                 }
             }
-            .onChange(of: appState.selectedResult?.id) { _, _ in
-                isTranscriptFocused = false
+            .onChange(of: appState.selectedResult?.id) { oldID, newID in
+                guard oldID != newID else { return }
+                if let editingID = focusedResultID ?? (isTranscriptFocused ? oldID : nil) {
+                    focusedResultID = nil
+                    isTranscriptFocused = false
+                    // Automatischer Wechsel (z. B. Import oder iCloud-Sync) speichert, überschreibt aber nie die Zwischenablage.
+                    appState.finishEditingTranscript(for: editingID, allowAutoCopy: false)
+                } else {
+                    isTranscriptFocused = false
+                }
             }
             .onChange(of: isTranscriptFocused) { oldValue, newValue in
-                if oldValue && !newValue, let id = appState.selectedResult?.id {
-                    appState.finishEditingTranscript(for: id)
+                if newValue {
+                    focusedResultID = appState.selectedResult?.id
+                } else if oldValue, let editingID = focusedResultID {
+                    focusedResultID = nil
+                    appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -93,6 +99,7 @@ struct IOSTranscribeView: View {
                 titleVisibility: .visible
             ) {
                 Button("Verlauf löschen", role: .destructive) {
+                    focusedResultID = nil
                     isTranscriptFocused = false
                     appState.clearHistory()
                 }
@@ -282,8 +289,10 @@ struct IOSTranscribeView: View {
                 Spacer()
                 if isTranscriptFocused {
                     Button {
+                        let editingID = focusedResultID ?? result.id
+                        focusedResultID = nil
                         isTranscriptFocused = false
-                        appState.finishEditingTranscript(for: result.id)
+                        appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
                     } label: {
                         Text("Fertig")
                             .font(.footnote.weight(.semibold))
@@ -329,7 +338,7 @@ struct IOSTranscribeView: View {
             HStack(spacing: 10) {
                 let isCopied = appState.copiedResultID == result.id
                 Button {
-                    appState.copyResult(result)
+                    appState.copyResult(result, showToast: false)
                 } label: {
                     Label(isCopied ? "Kopiert" : "Kopieren",
                           systemImage: isCopied ? "checkmark" : "doc.on.doc")
@@ -340,22 +349,10 @@ struct IOSTranscribeView: View {
                 .buttonStyle(.bordered)
                 .accessibilityLabel(isCopied ? "Text kopiert" : "Text kopieren")
 
-                let isPublished = appState.isResultPublishedToKeyboard(result.id)
-                Button {
-                    appState.publishResultToKeyboard(result)
-                } label: {
-                    Label(isPublished ? "In Tastatur" : "Für Tastatur",
-                          systemImage: isPublished ? "checkmark" : "keyboard")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel(isPublished ? "Für Tastatur bereitgestellt" : "Text für Wortlaut-Tastatur bereitstellen")
-
                 ShareLink(item: result.text) {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(minWidth: 44, minHeight: 44)
+                    Label("Teilen", systemImage: "square.and.arrow.up")
+                        .lineLimit(1)
+                        .frame(minWidth: 100, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Text teilen")
@@ -421,7 +418,15 @@ struct IOSTranscribeView: View {
         Section {
             ForEach(appState.results) { item in
                 Button {
-                    isTranscriptFocused = false
+                    if let editingID = focusedResultID ?? (isTranscriptFocused ? appState.selectedResult?.id : nil),
+                       editingID != item.id {
+                        focusedResultID = nil
+                        isTranscriptFocused = false
+                        appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
+                    } else {
+                        focusedResultID = nil
+                        isTranscriptFocused = false
+                    }
                     appState.selectResult(id: item.id)
                 } label: {
                     HStack {
@@ -448,6 +453,7 @@ struct IOSTranscribeView: View {
                 .buttonStyle(.plain)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button(role: .destructive) {
+                        focusedResultID = nil
                         isTranscriptFocused = false
                         appState.deleteResult(id: item.id)
                     } label: {
@@ -477,6 +483,17 @@ struct IOSTranscribeView: View {
 
     private var bottomActionBar: some View {
         VStack(spacing: 0) {
+            if let toast = appState.autoCopiedToastMessage {
+                Label(toast, systemImage: "checkmark.circle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor, in: Capsule())
+                    .padding(.bottom, 8)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityLabel("In die Zwischenablage kopiert")
+            }
             Divider()
             if appState.isRecordingBusy {
                 HStack(spacing: 12) {
@@ -525,6 +542,7 @@ struct IOSTranscribeView: View {
             }
         }
         .background(.bar)
+        .animation(.easeInOut(duration: 0.2), value: appState.autoCopiedToastMessage)
     }
 
     private func formatDuration(_ seconds: Int) -> String {

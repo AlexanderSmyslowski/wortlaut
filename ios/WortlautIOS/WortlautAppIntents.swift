@@ -1,12 +1,12 @@
 import AppIntents
 import Foundation
 
-/// AppIntent für iPhone-Aktionstaste, Kurzbefehle und Siri:
-/// öffnet Wortlaut im Vordergrund und startet sofort eine Offline-Aufnahme für die Wortlaut-Tastatur.
-struct StartKeyboardDictationIntent: AppIntent {
-    static let title: LocalizedStringResource = "Diktat für Tastatur starten"
+/// AppIntent für iPhone-Aktionstaste, Kontrollzentrum, Kurzbefehle und Siri:
+/// öffnet Wortlaut im Vordergrund und startet sofort eine lokale Offline-Aufnahme.
+struct StartDictationIntent: AppIntent {
+    static let title: LocalizedStringResource = "Diktat starten"
     static let description = IntentDescription(
-        "Öffnet Wortlaut und startet eine Offline-Aufnahme, deren Text direkt in der Wortlaut-Tastatur bereitsteht."
+        "Öffnet Wortlaut und startet sofort eine lokale Offline-Aufnahme. Auf Wunsch wird das fertige Transkript direkt in die Zwischenablage kopiert."
     )
 
     static let openAppWhenRun: Bool = true
@@ -14,7 +14,7 @@ struct StartKeyboardDictationIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        IOSAppState.shared.startKeyboardDictationFromIntent()
+        IOSAppState.shared.startDictationFromIntent()
         return .result()
     }
 }
@@ -22,7 +22,7 @@ struct StartKeyboardDictationIntent: AppIntent {
 struct WortlautAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: StartKeyboardDictationIntent(),
+            intent: StartDictationIntent(),
             phrases: [
                 "Diktat mit \(.applicationName) starten",
                 "In \(.applicationName) diktieren",

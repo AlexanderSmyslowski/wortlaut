@@ -1,6 +1,6 @@
 ---
 name: wortlaut-core
-description: Integrate WortlautCore (Swift 6, iOS 18+, macOS 15+) for offline speech-to-text transcription, local 16 kHz PCM recording, custom non-cascading vocabulary replacement, SRT formatting, and App Group Share/Keyboard extension handoff.
+description: Integrate WortlautCore (Swift 6, iOS 18+, macOS 15+) for offline speech-to-text transcription, local 16 kHz PCM recording, custom non-cascading vocabulary replacement, SRT formatting, and App Group Share Extension handoff.
 ---
 
 # WortlautCore Integration Guide
@@ -44,10 +44,8 @@ dependencies: [
 - **Subtitle & App-Extension Helpers:**
   - `SRTFormatter.format(segments: [TimedSegment], vocabulary: Vocabulary = Vocabulary()) -> String`
   - `SharedInbox.appGroup(identifier:)` — atomic `.staging-*` copy, symlink rejection, size limit, extension whitelist for Share Extensions.
-  - `KeyboardBridge.appGroup(identifier:)` — `NSFileCoordinator` + single-FD `O_NOFOLLOW` + ID-guarded `markInserted(id:)` / `clearLatestResult(ifMatching:)` + strict `KeyboardDeepLink.parseDictateRequest(from:)`.
 
 ## Required `Info.plist` Keys & Constraints
 
 - **iOS:** `NSMicrophoneUsageDescription` (`AudioRecorder`), `NSSpeechRecognitionUsageDescription` (`AppleSpeechEngine`).
 - **macOS:** `NSMicrophoneUsageDescription` (`AudioRecorder`). Note: `WhisperBloodEngine` and `TranscribeBloodEngine` spawn local binaries; in App-Sandboxed macOS apps, bundle executables or supply a custom in-process `TranscriptionEngine`.
-- **App Extensions:** Never call `UIApplication.shared` or undocumented URL openers from Keyboard Extensions (Apple Guideline 4.4.1 requires functionality even without Full Access). Always guard `KeyboardDeepLink` deep links with explicit user confirmation before activating the microphone.

@@ -49,11 +49,23 @@ struct IOSSettingsView: View {
                 }
 
                 Section {
-                    Text("Aktivieren Sie die deutsche QWERTZ-Tastatur unter Einstellungen → Allgemein → Tastatur → Tastaturen → Tastatur hinzufügen → Wortlaut. „Voller Zugriff“ ist nicht erforderlich – die Tastatur bleibt vom System netzwerkfrei und zeigt oben Ihre bis zu 3 zuletzt freigegebenen Offline-Diktate zum 1-Tipp-Einfügen. Für 1-Klick-Diktate können Sie zudem die iPhone-Aktionstaste oder Kurzbefehle auf „Wortlaut – Diktat für Tastatur starten“ legen.")
+                    Toggle(
+                        "Nach Diktat automatisch kopieren",
+                        isOn: $appState.isAutoCopyAfterDictationEnabled
+                    )
+                    .frame(minHeight: 44)
+
+                    Toggle(
+                        "Nach Textbearbeitung automatisch kopieren",
+                        isOn: $appState.isAutoCopyAfterEditEnabled
+                    )
+                    .frame(minHeight: 44)
+
+                    Text("Legen Sie „Wortlaut – Diktat starten“ auf die iPhone-Aktionstaste, ins Kontrollzentrum oder in Kurzbefehle. Nach dem Beenden liegt Ihr Text direkt zum Einfügen mit Apples Tastatur bereit.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } header: {
-                    Text("Wortlaut-Tastatur & Aktionstaste")
+                    Text("Schnellstart & Zwischenablage")
                 }
 
                 Section {
