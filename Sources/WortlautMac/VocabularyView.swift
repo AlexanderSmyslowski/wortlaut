@@ -24,6 +24,7 @@ struct VocabularyView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(width: 260)
+                .disabled(state.isVocabularyICloudSyncEnabled)
             }
 
             if let err = state.vocabularyErrorMessage {

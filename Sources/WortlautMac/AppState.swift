@@ -645,6 +645,16 @@ final class AppState {
     }
 
     func setVocabularyICloudSyncEnabled(_ enabled: Bool) {
+        if enabled && vocabularyLocation == .iCloudDrive {
+            // Niemals entschlüsselte E2E-Daten zurück in einen unverschlüsselten iCloud-Drive-Ordner schreiben:
+            // Für E2E-Abgleich automatisch auf lokalen Speicherort wechseln.
+            setVocabularyLocation(.local)
+            guard vocabularyLocation == .local else {
+                isVocabularyICloudSyncEnabled = false
+                UserDefaults.standard.set(false, forKey: Self.macVocabICloudSyncKey)
+                return
+            }
+        }
         isVocabularyICloudSyncEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.macVocabICloudSyncKey)
         if !enabled {
@@ -805,6 +815,11 @@ final class AppState {
             vocabularyICloudStatusLabel = "Deaktiviert (nur lokal)"
             return
         }
+        // Fail-Closed: E2E-Abgleich niemals mit unverschlüsseltem iCloud-Drive-Ordner mischen.
+        guard vocabularyLocation == .local else {
+            vocabularyICloudStatusLabel = "Deaktiviert (iCloud-Drive-Ordner aktiv)"
+            return
+        }
         guard VocabularyKVSSync.hasKVSEntitlementInCurrentProcess() else {
             vocabularyICloudStatusLabel = "Nur lokal (nicht signiert)"
             return
@@ -825,10 +840,19 @@ final class AppState {
                     recomputeLearnedSuggestions(for: currentID)
                 }
             }
+            if outcome.shouldScrubLegacyKey {
+                kvsSync.scrubLegacyPlaintextKey()
+            }
             if let token = VocabularyKVSSync.currentAccountTokenData() {
                 UserDefaults.standard.set(token, forKey: Self.macVocabAccountTokenKey)
             }
-            vocabularyICloudStatusLabel = "Aktiv (iCloud)"
+            vocabularyICloudStatusLabel = "Aktiv (Ende-zu-Ende)"
+        } catch SyncCryptoError.waitingForKey {
+            vocabularyICloudStatusLabel = "Warte auf Schlüssel (iCloud-Schlüsselbund)"
+        } catch SyncCryptoError.keychainUnavailable {
+            vocabularyICloudStatusLabel = "iCloud-Schlüsselbund aktivieren"
+        } catch SyncCryptoError.decryptionFailed, SyncCryptoError.invalidEnvelope {
+            vocabularyICloudStatusLabel = "Lokal (iCloud-Daten nicht verifizierbar)"
         } catch VocabularySyncError.payloadTooLarge(let limitKB) {
             vocabularyICloudStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
         } catch VocabularySyncError.unsupportedSchemaVersion {
@@ -856,16 +880,26 @@ final class AppState {
         }
         guard !checkMacHistoryAccountMismatch() else { return }
         do {
-            let outcome = try historySync.sync(localState: historySyncState)
+            let outcome = try historySync.sync(localState: historySyncState) { merged in
+                try self.historyStore.saveState(merged)
+            }
             if outcome.didChangeLocal {
-                try historyStore.saveState(outcome.merged)
                 historySyncState = outcome.merged
                 applyHistoryStateToUI(selectNewestIfAdded: true)
+            }
+            if outcome.shouldScrubLegacyKey {
+                historySync.scrubLegacyPlaintextKey()
             }
             if let token = VocabularyKVSSync.currentAccountTokenData() {
                 UserDefaults.standard.set(token, forKey: Self.macHistoryAccountTokenKey)
             }
-            historyICloudStatusLabel = "Aktiv (iCloud)"
+            historyICloudStatusLabel = "Aktiv (Ende-zu-Ende)"
+        } catch SyncCryptoError.waitingForKey {
+            historyICloudStatusLabel = "Warte auf Schlüssel (iCloud-Schlüsselbund)"
+        } catch SyncCryptoError.keychainUnavailable {
+            historyICloudStatusLabel = "iCloud-Schlüsselbund aktivieren"
+        } catch SyncCryptoError.decryptionFailed, SyncCryptoError.invalidEnvelope {
+            historyICloudStatusLabel = "Lokal (iCloud-Daten nicht verifizierbar)"
         } catch TranscriptHistoryError.fileTooLarge(let limitKB) {
             historyICloudStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
         } catch TranscriptHistoryError.unsupportedSchemaVersion {
@@ -904,6 +938,11 @@ final class AppState {
         guard newLocation != vocabularyLocation else { return }
         vocabularyErrorMessage = nil
         vocabularyStatusMessage = nil
+
+        if newLocation == .iCloudDrive && isVocabularyICloudSyncEnabled {
+            vocabularyErrorMessage = "Bitte deaktivieren Sie zuerst den Ende-zu-Ende-iCloud-Abgleich, bevor Sie auf einen unverschlüsselten iCloud-Drive-Ordner wechseln."
+            return
+        }
 
         do {
             let targetURL = try VocabularyStore.url(for: newLocation)

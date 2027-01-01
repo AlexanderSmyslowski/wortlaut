@@ -15,6 +15,7 @@ Fertige Texte für App Store Connect (Deutsch, ohne Floskeln, Sie-Form).
 - **Datenschutz-URL:** `https://github.com/AlexanderSmyslowski/wortlaut/blob/main/docs/privacy.md`
 - **Support-URL:** `https://github.com/AlexanderSmyslowski/wortlaut/issues`
 - **App-Datenschutz-Label:** **Daten werden nicht erhoben** (`NSPrivacyCollectedDataTypes = []`, kein Tracking)
+- **Export-Compliance-Hinweis:** Wortlaut nutzt für den optionalen Ende-zu-Ende-iCloud-Sync ausschließlich Apples Betriebssystem-Kryptografie (`CryptoKit` AES-256-GCM & `Security`/iCloud-Schlüsselbund, keinerlei Drittanbieter-Kryptobibliotheken). Nach Apples Export-Compliance-Richtlinien erfordert ausschließliche Apple-OS-Standardkryptografie keine separate Export-Compliance-Dokumentation (`ITSAppUsesNonExemptEncryption = false`). Vor einer öffentlichen App-Store-Einreichung (insbesondere bei Vertrieb in Frankreich) Export-Compliance-Angaben in App Store Connect einmalig gegenprüfen.
 
 ## Werbetext (max. 170 Zeichen)
 
@@ -24,7 +25,7 @@ Fertige Texte für App Store Connect (Deutsch, ohne Floskeln, Sie-Form).
 
 Wortlaut verwandelt Sprachaufnahmen, Sprachmemos und geteilte Sprachnachrichten direkt auf Ihrem iPhone in sauberen Text oder SRT-Untertitel.
 
-Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`requiresOnDeviceRecognition = true`). Ab Start bleibt alles zu 100 % lokal auf Ihrem Gerät – ohne Cloud-Konto, ohne eigene Server und ohne Abo. Erst auf Ihren ausdrücklichen Wunsch (Opt-in in den Einstellungen) können Sie Wörterbuch und Verlauf separat über Ihren eigenen privaten Apple-iCloud-Speicher zwischen iPhone und Mac abgleichen.
+Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`requiresOnDeviceRecognition = true`). Ab Start bleibt alles zu 100 % lokal auf Ihrem Gerät – ohne Cloud-Konto, ohne eigene Server und ohne Abo. Erst auf Ihren ausdrücklichen Wunsch (Opt-in in den Einstellungen) können Sie Wörterbuch und Verlauf separat **Ende-zu-Ende-verschlüsselt** (AES-256-GCM über Ihren Apple-iCloud-Schlüsselbund) zwischen iPhone und Mac abgleichen – weder CommCats noch Apple können Inhalte lesen.
 
 **Funktionen:**
 - **Einhand-Aufnahme & direktes Bearbeiten:** Aufnahme am unteren Bildschirmrand starten, Text direkt antippen und ausbessern; Wortkorrekturen lassen sich mit einem Tipp als Wörterbuch-Regel merken.
@@ -43,7 +44,7 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 ## Hinweise für das App-Review-Team (Apple)
 
 > Wortlaut requires no account or login and operates no backend servers. All speech recognition runs strictly on-device via Apple's Speech framework with `requiresOnDeviceRecognition = true`. Audio files never leave the device.
-> - Both iCloud Key-Value Storage sync options (vocabulary and transcript history) are OFF by default (strictly 100% local out of the box; separate opt-in toggles in Einstellungen / Wörterbuch).
+> - Both iCloud sync options (vocabulary and transcript history) are OFF by default (strictly 100% local out of the box; separate opt-in toggles in Einstellungen / Wörterbuch). When enabled, payloads are encrypted end-to-end on-device with Apple CryptoKit (AES-256-GCM) using a key stored in Apple iCloud Keychain (fail-closed; no external servers, no third-party crypto).
 > - Custom keyboard works without Full Access (Space, Return, Backspace, Globe); Full Access enables reading the local App Group bridge to insert dictations prepared in the host app.
 > To test:
 > 1. Tap "Aufnahme starten" at the bottom, speak a short sentence, and tap "Beenden".

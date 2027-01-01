@@ -42,15 +42,34 @@ public struct VocabularySyncState: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var entries: [String: SyncedVocabEntry]
     public var tombstones: [String: Date]
+    /// Authentifizierte Markierung innerhalb des AES-GCM-Umschlags: nach einmaliger Build-3-Migration bleiben unauthentifizierte Alt-Schlüssel dauerhaft gesperrt.
+    public var didCompleteLegacyMigration: Bool
 
     public init(
         schemaVersion: Int = VocabularySyncState.currentSchemaVersion,
         entries: [String: SyncedVocabEntry] = [:],
-        tombstones: [String: Date] = [:]
+        tombstones: [String: Date] = [:],
+        didCompleteLegacyMigration: Bool = false
     ) {
         self.schemaVersion = schemaVersion
         self.entries = entries
         self.tombstones = tombstones
+        self.didCompleteLegacyMigration = didCompleteLegacyMigration
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case entries
+        case tombstones
+        case didCompleteLegacyMigration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.entries = try container.decode([String: SyncedVocabEntry].self, forKey: .entries)
+        self.tombstones = try container.decode([String: Date].self, forKey: .tombstones)
+        self.didCompleteLegacyMigration = try container.decodeIfPresent(Bool.self, forKey: .didCompleteLegacyMigration) ?? false
     }
 
     public static func normalizedKey(for canonical: String) -> String {
@@ -212,7 +231,8 @@ public struct VocabularySyncState: Codable, Equatable, Sendable {
         return VocabularySyncState(
             schemaVersion: currentSchemaVersion,
             entries: mergedEntries,
-            tombstones: mergedTombstones
+            tombstones: mergedTombstones,
+            didCompleteLegacyMigration: local.didCompleteLegacyMigration || remote.didCompleteLegacyMigration
         )
     }
 
@@ -257,7 +277,12 @@ public struct VocabularySyncState: Codable, Equatable, Sendable {
                 tombstones[key] = date
             }
         }
-        return VocabularySyncState(schemaVersion: state.schemaVersion, entries: entries, tombstones: tombstones)
+        return VocabularySyncState(
+            schemaVersion: state.schemaVersion,
+            entries: entries,
+            tombstones: tombstones,
+            didCompleteLegacyMigration: state.didCompleteLegacyMigration
+        )
     }
 
     private static func cleanAliases(_ aliases: [String], excludingKey key: String) -> [String] {
@@ -293,6 +318,7 @@ public enum KeyValueReadResult: Equatable, Sendable {
 public protocol KeyValueSyncBackend: Sendable {
     func readEntry(forKey key: String) -> KeyValueReadResult
     func writeData(_ data: Data, forKey key: String)
+    func removeObject(forKey key: String)
     func synchronize() -> Bool
 }
 
@@ -318,22 +344,32 @@ public final class AppleUbiquitousKVBackend: KeyValueSyncBackend, @unchecked Sen
         store.set(data, forKey: key)
     }
 
+    public func removeObject(forKey key: String) {
+        store.removeObject(forKey: key)
+    }
+
     @discardableResult
     public func synchronize() -> Bool {
         store.synchronize()
     }
 }
 
-/// Stiller, konfliktfreier iCloud-Sync für kompakte Wörterbücher über `NSUbiquitousKeyValueStore`.
-/// Fällt direkt auf lokalen Betrieb zurück, falls iCloud nicht angemeldet oder das Entitlement nicht aktiv ist.
+/// Ende-zu-Ende-verschlüsselter, konfliktfreier iCloud-Sync für kompakte Wörterbücher über `NSUbiquitousKeyValueStore` + Apple-iCloud-Schlüsselbund.
+/// Fail-Closed: Ohne verfügbaren Schlüsselbund-Schlüssel werden niemals Klartextdaten in iCloud geschrieben.
 public struct VocabularyKVSSync: Sendable {
-    public static let storageKey = "wortlaut.vocabulary.sync.v1"
+    public static let storageKey = "wortlaut.vocabulary.e2e.v1"
+    public static let legacyPlaintextKey = "wortlaut.vocabulary.sync.v1"
     public static let maxPayloadBytes = 512 * 1024
 
     private let backend: any KeyValueSyncBackend
+    private let keyProvider: any SyncKeyProvider
 
-    public init(backend: any KeyValueSyncBackend = AppleUbiquitousKVBackend()) {
+    public init(
+        backend: any KeyValueSyncBackend = AppleUbiquitousKVBackend(),
+        keyProvider: any SyncKeyProvider = AppleICloudKeychainKeyProvider()
+    ) {
         self.backend = backend
+        self.keyProvider = keyProvider
     }
 
     /// Liefert ein stabiles, rein lokal gespeichertes Konto-Token für das aktive Apple-iCloud-Konto (oder `nil`, falls abgemeldet).
@@ -344,8 +380,7 @@ public struct VocabularyKVSSync: Sendable {
         return try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
     }
 
-    /// Prüft unabhängig vom aktuellen iCloud-Anmeldestatus, ob der Prozess das KVS-Entitlement besitzt
-    /// (damit Beobachter auf macOS auch vor einer späteren iCloud-Anmeldung registriert werden können).
+    /// Prüft unabhängig vom aktuellen iCloud-Anmeldestatus, ob der Prozess sowohl KVS- als auch Keychain-Sharing-Entitlements besitzt.
     public static func hasKVSEntitlementInCurrentProcess() -> Bool {
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else {
@@ -359,7 +394,7 @@ public struct VocabularyKVSSync: Sendable {
         guard let identifier = value as? String, !identifier.isEmpty else {
             return false
         }
-        return true
+        return AppleICloudKeychainKeyProvider.hasKeychainSharingEntitlement()
         #else
         return true
         #endif
@@ -407,15 +442,19 @@ public struct VocabularyKVSSync: Sendable {
     }
 
     public func pullRemoteState() throws -> VocabularySyncState? {
+        try pullRemoteEnvelope().state
+    }
+
+    private func pullRemoteEnvelope() throws -> (state: VocabularySyncState?, keyId: String?) {
         guard backend.synchronize() else {
             throw VocabularySyncError.kvsUnavailable
         }
         let data: Data
         switch backend.readEntry(forKey: Self.storageKey) {
         case .missing:
-            return nil
+            return (nil, nil)
         case .unexpectedType:
-            throw VocabularySyncError.corruptRemoteData("Unerwarteter Datentyp im iCloud-Schlüssel.")
+            throw VocabularySyncError.corruptRemoteData("Unerwarteter Datentyp im verschlüsselten iCloud-Schlüssel.")
         case .data(let raw):
             data = raw
         }
@@ -425,51 +464,151 @@ public struct VocabularyKVSSync: Sendable {
         guard data.count <= Self.maxPayloadBytes else {
             throw VocabularySyncError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
         }
+
+        let envelope = try SyncEnvelopeCipher.decodeEnvelope(from: data)
+        guard let keyMaterial = try keyProvider.findKey(keyId: envelope.keyId) else {
+            throw SyncCryptoError.waitingForKey(keyId: envelope.keyId)
+        }
+        let plaintext = try SyncEnvelopeCipher.open(
+            envelope: envelope,
+            storageKey: Self.storageKey,
+            using: keyMaterial
+        )
+
         let decoder = Self.makeDecoder()
         let decoded: VocabularySyncState
         do {
-            decoded = try decoder.decode(VocabularySyncState.self, from: data)
+            decoded = try decoder.decode(VocabularySyncState.self, from: plaintext)
         } catch {
             throw VocabularySyncError.corruptRemoteData(error.localizedDescription)
         }
         guard decoded.schemaVersion >= 1, decoded.schemaVersion <= VocabularySyncState.currentSchemaVersion else {
             throw VocabularySyncError.unsupportedSchemaVersion(decoded.schemaVersion)
         }
+        return (decoded, envelope.keyId)
+    }
+
+    /// Liest einmalig einen vorhandenen Build-3-Klartext-Stand zur verlustfreien E2E-Migration (niemals beschreibend!).
+    private func readLegacyPlaintextForMigration() -> VocabularySyncState? {
+        guard case .data(let raw) = backend.readEntry(forKey: Self.legacyPlaintextKey),
+              !raw.isEmpty,
+              raw.count <= Self.maxPayloadBytes else {
+            return nil
+        }
+        let decoder = Self.makeDecoder()
+        guard let decoded = try? decoder.decode(VocabularySyncState.self, from: raw),
+              decoded.schemaVersion >= 1,
+              decoded.schemaVersion <= VocabularySyncState.currentSchemaVersion else {
+            return nil
+        }
         return decoded
     }
 
-    public func pushState(_ state: VocabularySyncState) throws {
+    /// Prüft, ob im Geschwister-E2E-Schlüssel bereits verschlüsselte Daten mit einer lokal noch fehlenden `keyId` liegen,
+    /// damit ein zweites Gerät niemals vorschnell einen zweiten Schlüssel erzeugt.
+    static func checkSiblingKeyWaiting(
+        siblingKey: String,
+        backend: any KeyValueSyncBackend,
+        keyProvider: any SyncKeyProvider
+    ) throws -> SyncKeyMaterial? {
+        guard case .data(let raw) = backend.readEntry(forKey: siblingKey), !raw.isEmpty else {
+            return nil
+        }
+        guard let envelope = try? SyncEnvelopeCipher.decodeEnvelope(from: raw) else {
+            return nil
+        }
+        guard let found = try keyProvider.findKey(keyId: envelope.keyId) else {
+            throw SyncCryptoError.waitingForKey(keyId: envelope.keyId)
+        }
+        return found
+    }
+
+    public func pushState(_ state: VocabularySyncState, using keyMaterial: SyncKeyMaterial) throws {
         let encoder = Self.makeEncoder()
-        let data = try encoder.encode(state)
-        guard data.count <= Self.maxPayloadBytes else {
+        let plaintext = try encoder.encode(state)
+        let sealedData = try SyncEnvelopeCipher.seal(
+            plaintext: plaintext,
+            storageKey: Self.storageKey,
+            using: keyMaterial
+        )
+        guard sealedData.count <= Self.maxPayloadBytes else {
             throw VocabularySyncError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
         }
-        backend.writeData(data, forKey: Self.storageKey)
+        backend.writeData(sealedData, forKey: Self.storageKey)
         guard backend.synchronize() else {
             throw VocabularySyncError.kvsUnavailable
         }
     }
 
-    /// Führt lokalen Zustand und iCloud-Stand konfliktfrei zusammen und schreibt nur bei Änderung zurück.
-    /// Liest und validiert vor jedem Schreiben, damit fremde, korrupte oder neuere Cloud-Daten niemals überschrieben werden.
+    /// Führt lokalen Zustand, verschlüsselten iCloud-Stand und (nur falls noch nicht authentifiziert migriert)
+    /// einen einmaligen Build-3-Klartext-Altzustand konfliktfrei zusammen.
+    /// Gibt `shouldScrubLegacyKey` zurück: der Aufrufer bereinigt den Alt-Klartext erst NACH erfolgreicher lokaler Sicherung.
     public func sync(
         localState: VocabularySyncState,
         now: Date = Date()
-    ) throws -> (merged: VocabularySyncState, didChangeLocal: Bool, didPushRemote: Bool) {
-        let remoteState = try pullRemoteState()
-        let merged: VocabularySyncState
-        if let remoteState {
-            merged = VocabularySyncState.merge(local: localState, remote: remoteState, now: now)
-        } else {
-            merged = VocabularySyncState.merge(local: localState, remote: VocabularySyncState(), now: now)
+    ) throws -> (merged: VocabularySyncState, didChangeLocal: Bool, didPushRemote: Bool, shouldScrubLegacyKey: Bool) {
+        let remote = try pullRemoteEnvelope()
+        // Fail-Closed: Schlüsselbund-Zugriff immer prüfen (auch wenn lokal noch leer).
+        let availableKeys = try keyProvider.loadAllKeys()
+        let alreadyMigrated = localState.didCompleteLegacyMigration || (remote.state?.didCompleteLegacyMigration == true)
+        let legacyState: VocabularySyncState? = alreadyMigrated ? nil : readLegacyPlaintextForMigration()
+
+        var merged = localState
+        if let remoteState = remote.state {
+            merged = VocabularySyncState.merge(local: merged, remote: remoteState, now: now)
+        }
+        if let legacyState {
+            merged = VocabularySyncState.merge(local: merged, remote: legacyState, now: now)
+            merged.didCompleteLegacyMigration = true
+        }
+        if remote.state == nil && legacyState == nil {
+            merged = VocabularySyncState.merge(local: merged, remote: VocabularySyncState(), now: now)
+        }
+        // Sobald ein authentifizierter E2E-Stand geschrieben wird, Alt-Migration dauerhaft schließen.
+        let hasContent = !merged.entries.isEmpty || !merged.tombstones.isEmpty
+        if hasContent {
+            merged.didCompleteLegacyMigration = true
         }
 
         let didChangeLocal = merged != localState
-        let shouldPush = remoteState != merged && (!merged.entries.isEmpty || !merged.tombstones.isEmpty)
+        // Kanonischen Schlüssel (kleinste keyId) wählen, damit offline getrennt erzeugte Schlüssel (K1/K2) sauber konvergieren.
+        let canonicalExistingKey = availableKeys.first
+        let needsKeyConvergence = (remote.keyId != nil && canonicalExistingKey != nil && remote.keyId != canonicalExistingKey?.keyId)
+        let shouldPush = (remote.state != merged || legacyState != nil || needsKeyConvergence) && hasContent
+        var didPush = false
+
         if shouldPush {
-            try pushState(merged)
+            let activeKey: SyncKeyMaterial
+            if let canonical = canonicalExistingKey {
+                // Geschwister-Key auf fehlenden Schlüssel prüfen, bevor wir mit unserem lokalen Schlüssel schreiben.
+                if remote.keyId == nil {
+                    _ = try Self.checkSiblingKeyWaiting(
+                        siblingKey: TranscriptHistoryKVSSync.storageKey,
+                        backend: backend,
+                        keyProvider: keyProvider
+                    )
+                }
+                activeKey = canonical
+            } else if let siblingKey = try Self.checkSiblingKeyWaiting(
+                siblingKey: TranscriptHistoryKVSSync.storageKey,
+                backend: backend,
+                keyProvider: keyProvider
+            ) {
+                activeKey = siblingKey
+            } else {
+                activeKey = try keyProvider.loadOrCreatePrimaryKey()
+            }
+            try pushState(merged, using: activeKey)
+            didPush = true
         }
-        return (merged, didChangeLocal, shouldPush)
+
+        return (merged, didChangeLocal, didPush, legacyState != nil)
+    }
+
+    /// Entfernt den früheren Build-3-Klartext-Schlüssel erst NACH bestätigter lokaler + verschlüsselter Sicherung.
+    public func scrubLegacyPlaintextKey() {
+        backend.removeObject(forKey: Self.legacyPlaintextKey)
+        _ = backend.synchronize()
     }
 
     // MARK: - Lokale Persistenz (abwärtskompatibel mit vocabulary.json)

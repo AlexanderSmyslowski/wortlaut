@@ -149,7 +149,7 @@ struct IOSSettingsView: View {
                 } header: {
                     Text("iCloud-Abgleich & Sicherung")
                 } footer: {
-                    Text("Standardmäßig bleibt alles zu 100 % lokal auf diesem iPhone. Erst bei aktivem Opt-in gleicht Wortlaut über Ihren privaten Apple-iCloud-Speicher ab (Standard-iCloud-Schutz, noch keine Ende-zu-Ende-Verschlüsselung – bitte keine sensiblen Kundendaten oder Passwörter abgleichen). Audiodateien verlassen Ihr Gerät niemals.")
+                    Text("Standardmäßig bleibt alles zu 100 % lokal auf diesem iPhone. Erst bei aktivem Opt-in verschlüsselt Wortlaut die Daten Ende-zu-Ende (AES-256-GCM) mit einem Schlüssel in Ihrem Apple-iCloud-Schlüsselbund – weder CommCats noch Apple können Inhalte lesen. Ist der iCloud-Schlüsselbund auf einem Gerät aus, werden weiter niemals Klartextdaten geschrieben und andere Geräte entschlüsseln erst nach Aktivierung des iCloud-Schlüsselbunds. Audiodateien verlassen Ihr Gerät niemals.")
                 }
 
                 Section("Datenschutz & Quellcode") {

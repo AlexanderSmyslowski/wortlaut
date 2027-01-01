@@ -52,7 +52,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -105,6 +105,10 @@ if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$TEAM_ID" ] && [ -n "$KVS_ID" ]; then
     <string>${TEAM_ID}</string>
     <key>com.apple.developer.ubiquity-kvstore-identifier</key>
     <string>${KVS_ID}</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>${TEAM_ID}.de.commcats.wortlaut.sync</string>
+    </array>
     <key>com.apple.security.device.audio-input</key>
     <true/>
 </dict>

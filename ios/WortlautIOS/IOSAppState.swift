@@ -436,14 +436,24 @@ final class IOSAppState {
         }
 
         do {
-            let outcome = try historySync.sync(localState: historySyncState)
+            let outcome = try historySync.sync(localState: historySyncState) { merged in
+                try self.historyStore.saveState(merged)
+            }
             if outcome.didChangeLocal {
-                try historyStore.saveState(outcome.merged)
                 historySyncState = outcome.merged
                 applyHistoryStateToUI(selectNewestIfAdded: true)
             }
+            if outcome.shouldScrubLegacyKey {
+                historySync.scrubLegacyPlaintextKey()
+            }
             recordHistoryAccountTokenIfAvailable()
-            historyICloudSyncStatusLabel = "Aktiv (iCloud)"
+            historyICloudSyncStatusLabel = "Aktiv (Ende-zu-Ende)"
+        } catch SyncCryptoError.waitingForKey {
+            historyICloudSyncStatusLabel = "Warte auf Schlüssel (iCloud-Schlüsselbund)"
+        } catch SyncCryptoError.keychainUnavailable {
+            historyICloudSyncStatusLabel = "iCloud-Schlüsselbund aktivieren"
+        } catch SyncCryptoError.decryptionFailed, SyncCryptoError.invalidEnvelope {
+            historyICloudSyncStatusLabel = "Lokal (iCloud-Daten nicht verifizierbar)"
         } catch TranscriptHistoryError.fileTooLarge(let limitKB) {
             historyICloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
         } catch TranscriptHistoryError.unsupportedSchemaVersion {
@@ -1163,8 +1173,17 @@ final class IOSAppState {
                     recomputeLearnedSuggestions(for: currentID)
                 }
             }
+            if outcome.shouldScrubLegacyKey {
+                kvsSync.scrubLegacyPlaintextKey()
+            }
             recordCurrentAccountTokenIfAvailable()
-            iCloudSyncStatusLabel = "Aktiv (iCloud)"
+            iCloudSyncStatusLabel = "Aktiv (Ende-zu-Ende)"
+        } catch SyncCryptoError.waitingForKey {
+            iCloudSyncStatusLabel = "Warte auf Schlüssel (iCloud-Schlüsselbund)"
+        } catch SyncCryptoError.keychainUnavailable {
+            iCloudSyncStatusLabel = "iCloud-Schlüsselbund aktivieren"
+        } catch SyncCryptoError.decryptionFailed, SyncCryptoError.invalidEnvelope {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Daten nicht verifizierbar)"
         } catch VocabularySyncError.payloadTooLarge(let limitKB) {
             iCloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
         } catch VocabularySyncError.unsupportedSchemaVersion {
@@ -1248,8 +1267,17 @@ final class IOSAppState {
                 vocabularySyncState = outcome.merged
                 vocabulary = outcome.merged.vocabulary
             }
+            if outcome.shouldScrubLegacyKey {
+                kvsSync.scrubLegacyPlaintextKey()
+            }
             recordCurrentAccountTokenIfAvailable()
-            iCloudSyncStatusLabel = "Aktiv (iCloud)"
+            iCloudSyncStatusLabel = "Aktiv (Ende-zu-Ende)"
+        } catch SyncCryptoError.waitingForKey {
+            iCloudSyncStatusLabel = "Warte auf Schlüssel (iCloud-Schlüsselbund)"
+        } catch SyncCryptoError.keychainUnavailable {
+            iCloudSyncStatusLabel = "iCloud-Schlüsselbund aktivieren"
+        } catch SyncCryptoError.decryptionFailed, SyncCryptoError.invalidEnvelope {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Daten nicht verifizierbar)"
         } catch VocabularySyncError.payloadTooLarge(let limitKB) {
             iCloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
         } catch VocabularySyncError.unsupportedSchemaVersion {

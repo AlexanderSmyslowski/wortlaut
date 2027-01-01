@@ -114,7 +114,7 @@ struct IOSVocabularyView: View {
                 .padding(.vertical, 4)
             }
         } footer: {
-            Text("Standardmäßig bleibt Ihr Wörterbuch 100 % lokal. Erst wenn Sie den Abgleich aktivieren, nutzt Wortlaut Ihren privaten Apple-iCloud-Speicher (Standard-iCloud-Schutz, noch keine Ende-zu-Ende-Verschlüsselung). Den optionalen Verlaufsabgleich steuern Sie separat in den Einstellungen.")
+            Text("Standardmäßig bleibt Ihr Wörterbuch 100 % lokal. Bei aktivem Opt-in wird es Ende-zu-Ende-verschlüsselt (AES-256-GCM) über Ihren Apple-iCloud-Schlüsselbund abgeglichen – weder CommCats noch Apple können Begriffe lesen. Den Verlaufsabgleich steuern Sie separat in den Einstellungen.")
         }
     }
 

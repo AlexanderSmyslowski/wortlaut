@@ -52,6 +52,8 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>WortlautKeychainAccessGroup</key>
+	<string>$(DEVELOPMENT_TEAM).de.commcats.wortlaut.sync</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>

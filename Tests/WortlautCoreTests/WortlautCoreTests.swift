@@ -346,12 +346,53 @@ final class InMemoryKVSyncBackend: KeyValueSyncBackend, @unchecked Sendable {
         lock.withLock { storage[key] = .data(data) }
     }
 
+    func removeObject(forKey key: String) {
+        _ = lock.withLock { storage.removeValue(forKey: key) }
+    }
+
     func writeUnexpectedType(forKey key: String) {
         lock.withLock { storage[key] = .unexpectedType }
     }
 
     func synchronize() -> Bool {
         lock.withLock { !shouldFailSynchronize }
+    }
+}
+
+final class InMemorySyncKeyProvider: SyncKeyProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: [SyncKeyMaterial]
+    var shouldFailKeychain: Bool = false
+
+    init(keys: [SyncKeyMaterial] = []) {
+        self.keys = keys
+    }
+
+    func loadAllKeys() throws -> [SyncKeyMaterial] {
+        try lock.withLock {
+            if shouldFailKeychain {
+                throw SyncCryptoError.keychainUnavailable("Simulierter Schlüsselbund-Ausfall")
+            }
+            return keys.sorted { $0.keyId < $1.keyId }
+        }
+    }
+
+    func storeNewKey(_ material: SyncKeyMaterial) throws {
+        try lock.withLock {
+            if shouldFailKeychain {
+                throw SyncCryptoError.keychainUnavailable("Simulierter Schlüsselbund-Ausfall")
+            }
+            if !keys.contains(where: { $0.keyId == material.keyId }) {
+                keys.append(material)
+            }
+        }
+    }
+
+    func copyKeys(from other: InMemorySyncKeyProvider) throws {
+        let incoming = try other.loadAllKeys()
+        for k in incoming {
+            try storeNewKey(k)
+        }
     }
 }
 
@@ -401,17 +442,26 @@ func vocabularySyncStateMergeAndTombstones() {
     #expect(afterReviveAB.tombstones["altbegriff"] == t1)
 }
 
-@Test("VocabularyKVSSync synchronisiert zwei Geräte, lehnt Übergröße/defekte Daten/Symlinks/Sync-Fehler ab und übernimmt externe Änderungen")
+@Test("VocabularyKVSSync synchronisiert zwei Geräte Ende-zu-Ende, lehnt Übergröße/defekte Daten/Symlinks/Sync-Fehler ab und übernimmt externe Änderungen")
 func vocabularyKVSSyncRoundtripAndGuards() throws {
     let backend = InMemoryKVSyncBackend()
-    let sync = VocabularyKVSSync(backend: backend)
+    let keyProvider = InMemorySyncKeyProvider()
+    let sync = VocabularyKVSSync(backend: backend, keyProvider: keyProvider)
     let t0 = Date(timeIntervalSince1970: 1_760_000_000)
 
     var iphone = VocabularySyncState()
     iphone.upsertRule(VocabRule(canonical: "GitHub", aliases: ["Gitap"]), at: t0)
     let firstPush = try sync.sync(localState: iphone, now: t0)
     #expect(firstPush.didPushRemote)
-    #expect(!firstPush.didChangeLocal)
+    #expect(firstPush.merged.didCompleteLegacyMigration)
+    #expect(firstPush.merged.vocabulary == iphone.vocabulary)
+
+    // Im KVS-Speicher liegt ausschließlich Ciphertext (kein Klartext "GitHub" oder "Gitap")!
+    let rawStored = try #require(backend.readData(forKey: VocabularyKVSSync.storageKey))
+    let rawStoredString = String(data: rawStored, encoding: .utf8) ?? ""
+    #expect(!rawStoredString.contains("GitHub"))
+    #expect(!rawStoredString.contains("Gitap"))
+    #expect(rawStoredString.contains("AES-256-GCM"))
 
     var mac = VocabularySyncState()
     mac.upsertRule(VocabRule(canonical: "PDF", aliases: ["Pe De Ef"]), at: t0.addingTimeInterval(10))
@@ -448,7 +498,7 @@ func vocabularyKVSSyncRoundtripAndGuards() throws {
 
     // Wiederanlage mit 0,1 ms Abstand nach Löschung überlebt ISO8601-Roundtrip (10-ms-Mindestabstand!)
     let sameSecondBackend = InMemoryKVSyncBackend()
-    let sameSecondSync = VocabularyKVSSync(backend: sameSecondBackend)
+    let sameSecondSync = VocabularyKVSSync(backend: sameSecondBackend, keyProvider: keyProvider)
     var fastState = VocabularySyncState()
     fastState.upsertRule(VocabRule(canonical: "FastTerm", aliases: ["Old"]), at: t0)
     fastState.removeRule(canonical: "FastTerm", at: t0.addingTimeInterval(0.0001))
@@ -461,16 +511,16 @@ func vocabularyKVSSyncRoundtripAndGuards() throws {
     // Defekte Remote-Daten werfen Fehler, ohne lokalen Stand anzufassen oder Cloud zu überschreiben
     let corruptPayload = Data("not-json".utf8)
     backend.writeData(corruptPayload, forKey: VocabularyKVSSync.storageKey)
-    #expect(throws: VocabularySyncError.self) {
+    #expect(throws: SyncCryptoError.self) {
         _ = try sync.sync(localState: iphonePull.merged, now: t0.addingTimeInterval(40))
     }
     #expect(backend.readData(forKey: VocabularyKVSSync.storageKey) == corruptPayload)
 
-    // Neuere Schema-Version wird abgelehnt
-    backend.writeData(
-        Data("{\"schemaVersion\":99,\"entries\":{},\"tombstones\":{}}".utf8),
-        forKey: VocabularyKVSSync.storageKey
-    )
+    // Neuere Schema-Version im entschlüsselten Inhalt wird abgelehnt
+    let activeKey = try keyProvider.loadOrCreatePrimaryKey()
+    let futurePlain = Data("{\"schemaVersion\":99,\"entries\":{},\"tombstones\":{}}".utf8)
+    let futureSealed = try SyncEnvelopeCipher.seal(plaintext: futurePlain, storageKey: VocabularyKVSSync.storageKey, using: activeKey)
+    backend.writeData(futureSealed, forKey: VocabularyKVSSync.storageKey)
     #expect(throws: VocabularySyncError.self) {
         _ = try sync.pullRemoteState()
     }
@@ -654,9 +704,10 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     let rv = try historyURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
     #expect(rv.isExcludedFromBackup == true)
 
-    // Zwei-Geräte-Sync (iPhone -> Mac -> Bearbeitung auf Mac -> Löschung auf iPhone)
+    // Zwei-Geräte-Sync Ende-zu-Ende (iPhone -> Mac -> Bearbeitung auf Mac -> Löschung auf iPhone)
     let backend = InMemoryKVSyncBackend()
-    let sync = TranscriptHistoryKVSSync(backend: backend)
+    let keyProvider = InMemorySyncKeyProvider()
+    let sync = TranscriptHistoryKVSSync(backend: backend, keyProvider: keyProvider)
 
     var iphoneState = TranscriptHistorySyncState()
     var dictation = TranscriptionResult(
@@ -670,6 +721,10 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     iphoneState.upsert(dictation, at: t0.addingTimeInterval(10))
     let push1 = try sync.sync(localState: iphoneState)
     #expect(push1.didPushRemote)
+
+    // Im KVS liegt kein Klartext des Diktats!
+    let rawHistoryStored = try #require(backend.readData(forKey: TranscriptHistoryKVSSync.storageKey))
+    #expect(!(String(data: rawHistoryStored, encoding: .utf8) ?? "").contains("Gitap"))
 
     // Mac empfängt iPhone-Transkript
     var macState = TranscriptHistorySyncState()
@@ -697,11 +752,11 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     #expect(macAfterDelete.didChangeLocal)
     #expect(macAfterDelete.merged.orderedResults().isEmpty)
 
-    // 56-KB-Cloud-Budget: riesiges Einzel-Transkript (> 40 KB) bleibt lokal, normales Transkript synct weiter sauber!
+    // 56-KB-Cloud-Budget (inkl. AES-GCM + Base64-Overhead): riesiges Einzel-Transkript (> 32 KB) bleibt lokal, normales Transkript synct weiter sauber!
     var budgetState = TranscriptHistorySyncState()
     let giant = TranscriptionResult(
         sourceName: "Langes Meeting.m4a",
-        text: String(repeating: "Wort ", count: 10_000), // ~50 KB UTF-8
+        text: String(repeating: "Wort ", count: 8_000), // ~40 KB UTF-8
         format: .text,
         detectedLanguage: "de",
         durationMs: 9000,
@@ -717,8 +772,9 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     )
     budgetState.upsert(giant, at: t0.addingTimeInterval(40))
     budgetState.upsert(compact, at: t0.addingTimeInterval(41))
-    let projection = try TranscriptHistoryKVSSync.makeCloudProjection(from: budgetState)
-    #expect(projection.data.count <= TranscriptHistoryKVSSync.maxCloudPayloadBytes)
+    let activeKey = try keyProvider.loadOrCreatePrimaryKey()
+    let projection = try TranscriptHistoryKVSSync.makeEncryptedCloudProjection(from: budgetState, using: activeKey)
+    #expect(projection.sealedData.count <= TranscriptHistoryKVSSync.maxCloudPayloadBytes)
     #expect(projection.state.entries[compact.id] != nil)
     #expect(projection.state.entries[giant.id] == nil)
 
@@ -729,13 +785,13 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     }
     #expect(backend.readEntry(forKey: TranscriptHistoryKVSSync.storageKey) == .unexpectedType)
 
-    // Zu viele Tombstones überschreiten 56 KB -> Fehler statt stilles Verwerfen von Löschmarken
+    // Zu viele Tombstones überschreiten verschlüsselt 56 KB -> Fehler statt stilles Verwerfen von Löschmarken
     var hugeTombstones = TranscriptHistorySyncState()
-    for i in 0..<1000 {
+    for i in 0..<800 {
         hugeTombstones.tombstones[UUID()] = t0.addingTimeInterval(Double(i))
     }
     #expect(throws: TranscriptHistoryError.self) {
-        _ = try TranscriptHistoryKVSSync.makeCloudProjection(from: hugeTombstones)
+        _ = try TranscriptHistoryKVSSync.makeEncryptedCloudProjection(from: hugeTombstones, using: activeKey)
     }
 
     // Leere oder defekte KVS-Daten werfen Fehler statt blind zu überschreiben
@@ -776,6 +832,173 @@ func transcriptHistoryStorePersistenceAndSync() throws {
     #expect(!FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("history.symlink-reset.json").path))
     try store.saveState(budgetState)
     #expect(try store.loadState().entries.count == 2)
+}
+
+@Test("E2E-Sync prüft AAD/Manipulation, schützt vor Key-Race, migriert Build-3-Klartext und bleibt ohne Schlüsselbund Fail-Closed")
+func e2eCryptoAADKeyRaceMigrationAndFailClosed() throws {
+    let t0 = Date(timeIntervalSince1970: 1_767_290_000)
+
+    // 1. AES-256-GCM Umschlag: frische Nonces, AAD-Bindung gegen Key-Verwechslung & Bit-Flip-Manipulation
+    let key = try SyncKeyMaterial.generate()
+    let secretText = Data("Streng vertrauliches Diktat".utf8)
+    let sealed1 = try SyncEnvelopeCipher.seal(plaintext: secretText, storageKey: VocabularyKVSSync.storageKey, using: key)
+    let sealed2 = try SyncEnvelopeCipher.seal(plaintext: secretText, storageKey: VocabularyKVSSync.storageKey, using: key)
+    let env1 = try SyncEnvelopeCipher.decodeEnvelope(from: sealed1)
+    let env2 = try SyncEnvelopeCipher.decodeEnvelope(from: sealed2)
+    #expect(env1.nonce != env2.nonce)
+    #expect(try SyncEnvelopeCipher.open(envelope: env1, storageKey: VocabularyKVSSync.storageKey, using: key) == secretText)
+
+    // Cross-Key-AAD-Angriff (Wörterbuch-Umschlag als Verlaufs-Schlüssel entschlüsseln) muss scheitern!
+    #expect(throws: SyncCryptoError.decryptionFailed) {
+        _ = try SyncEnvelopeCipher.open(envelope: env1, storageKey: TranscriptHistoryKVSSync.storageKey, using: key)
+    }
+
+    // Manipuliertes Ciphertext-Byte muss an GCM-Authentifizierung scheitern!
+    var tampered = env1
+    tampered.ct[0] ^= 0xFF
+    #expect(throws: SyncCryptoError.decryptionFailed) {
+        _ = try SyncEnvelopeCipher.open(envelope: tampered, storageKey: VocabularyKVSSync.storageKey, using: key)
+    }
+
+    // 2. Fail-Closed ohne iCloud-Schlüsselbund: niemals Klartext schreiben!
+    let failBackend = InMemoryKVSyncBackend()
+    let brokenKeychain = InMemorySyncKeyProvider()
+    brokenKeychain.shouldFailKeychain = true
+    let failVocabSync = VocabularyKVSSync(backend: failBackend, keyProvider: brokenKeychain)
+    var localVocab = VocabularySyncState()
+    localVocab.upsertRule(VocabRule(canonical: "Wortlaut", aliases: ["Wort laut"]), at: t0)
+    #expect(throws: SyncCryptoError.self) {
+        _ = try failVocabSync.sync(localState: localVocab, now: t0)
+    }
+    #expect(failBackend.readEntry(forKey: VocabularyKVSSync.storageKey) == .missing)
+    #expect(failBackend.readEntry(forKey: VocabularyKVSSync.legacyPlaintextKey) == .missing)
+
+    // 3. Key-Race-Schutz: Gerät A schreibt verschlüsseltes Wörterbuch mit K1; Gerät B hat K1 noch nicht.
+    // Gerät B darf WEDER beim Wörterbuch NOCH beim Verlauf einen zweiten Schlüssel K2 erzeugen oder KVS überschreiben!
+    let sharedCloud = InMemoryKVSyncBackend()
+    let deviceAKeychain = InMemorySyncKeyProvider()
+    let deviceBKeychain = InMemorySyncKeyProvider()
+
+    let vocabSyncA = VocabularyKVSSync(backend: sharedCloud, keyProvider: deviceAKeychain)
+    _ = try vocabSyncA.sync(localState: localVocab, now: t0)
+    let keyA = try #require(try deviceAKeychain.loadAllKeys().first)
+    let originalCiphertext = try #require(sharedCloud.readData(forKey: VocabularyKVSSync.storageKey))
+
+    let vocabSyncB = VocabularyKVSSync(backend: sharedCloud, keyProvider: deviceBKeychain)
+    let historySyncB = TranscriptHistoryKVSSync(backend: sharedCloud, keyProvider: deviceBKeychain)
+    #expect(throws: SyncCryptoError.waitingForKey(keyId: keyA.keyId)) {
+        _ = try vocabSyncB.sync(localState: VocabularySyncState(), now: t0)
+    }
+    var localHistB = TranscriptHistorySyncState()
+    localHistB.upsert(TranscriptionResult(sourceName: "Heute, 19:00", text: "Test", format: .text, detectedLanguage: "de", durationMs: 100, createdAt: t0), at: t0)
+    #expect(throws: SyncCryptoError.waitingForKey(keyId: keyA.keyId)) {
+        _ = try historySyncB.sync(localState: localHistB)
+    }
+    #expect(try deviceBKeychain.loadAllKeys().isEmpty)
+    #expect(sharedCloud.readData(forKey: VocabularyKVSSync.storageKey) == originalCiphertext)
+
+    // Sobald K1 per iCloud-Schlüsselbund auf Gerät B ankommt, klappt der Abgleich sofort
+    try deviceBKeychain.copyKeys(from: deviceAKeychain)
+    let syncedB = try vocabSyncB.sync(localState: VocabularySyncState(), now: t0)
+    #expect(syncedB.merged.vocabulary.rules.contains { $0.canonical == "Wortlaut" })
+
+    // 4. Offline-Dual-Key-Konvergenz (Gerät A erzeugt K1 offline, Gerät B erzeugt K2 offline):
+    // Sobald beide Schlüssel im iCloud-Schlüsselbund ankommen, entschlüsseln und konvergieren beide Geräte
+    // verlustfrei auf den kanonischen Schlüssel (kleinste keyId) und behalten Daten beider Geräte!
+    let dualCloud = InMemoryKVSyncBackend()
+    let key1 = try SyncKeyMaterial.generate()
+    let key2 = try SyncKeyMaterial.generate()
+    let canonicalKeyId = min(key1.keyId, key2.keyId)
+    let kcA = InMemorySyncKeyProvider(keys: [key1, key2])
+    let kcB = InMemorySyncKeyProvider(keys: [key1, key2])
+
+    var stateA = VocabularySyncState()
+    stateA.upsertRule(VocabRule(canonical: "BegriffA", aliases: ["AliasA"]), at: t0)
+    var stateB = VocabularySyncState()
+    stateB.upsertRule(VocabRule(canonical: "BegriffB", aliases: ["AliasB"]), at: t0.addingTimeInterval(5))
+
+    // Simuliere: B hat mit dem größeren (nicht-kanonischen) Schlüssel geschrieben
+    let nonCanonicalKey = key1.keyId > key2.keyId ? key1 : key2
+    let syncBDirect = VocabularyKVSSync(backend: dualCloud, keyProvider: kcB)
+    try syncBDirect.pushState(stateB, using: nonCanonicalKey)
+
+    // Gerät A synct: entschlüsselt B mit nonCanonicalKey, führt A+B zusammen und konvergiert auf canonicalKeyId!
+    let syncA = VocabularyKVSSync(backend: dualCloud, keyProvider: kcA)
+    let convA = try syncA.sync(localState: stateA, now: t0.addingTimeInterval(10))
+    #expect(convA.merged.vocabulary.rules.contains { $0.canonical == "BegriffA" })
+    #expect(convA.merged.vocabulary.rules.contains { $0.canonical == "BegriffB" })
+    #expect(convA.didPushRemote)
+    let convEnvelope = try SyncEnvelopeCipher.decodeEnvelope(from: try #require(dualCloud.readData(forKey: VocabularyKVSSync.storageKey)))
+    #expect(convEnvelope.keyId == canonicalKeyId)
+
+    // 5. Saubere Migration von Build-3-Klartext (Wörterbuch & Verlauf inkl. 35-KB-Transkript) -> verschlüsselt + Schutz vor Alt-Reinjektion
+    let migBackend = InMemoryKVSyncBackend()
+    let migKeychain = InMemorySyncKeyProvider()
+
+    var legacyVocab = VocabularySyncState()
+    legacyVocab.upsertRule(VocabRule(canonical: "LegacyBegriff", aliases: ["Legazi"]), at: t0)
+    let legacyVocabEncoder = JSONEncoder()
+    legacyVocabEncoder.dateEncodingStrategy = .iso8601
+    migBackend.writeData(try legacyVocabEncoder.encode(legacyVocab), forKey: VocabularyKVSSync.legacyPlaintextKey)
+
+    var legacyHist = TranscriptHistorySyncState()
+    legacyHist.upsert(TranscriptionResult(sourceName: "Heute, 18:00", text: "Alter Build-3-Text", format: .text, detectedLanguage: "de", durationMs: 150, createdAt: t0), at: t0)
+    // 35 KB großes Build-3-Transkript (zwischen 32 und 40 KB) muss lokal verlustfrei erhalten bleiben!
+    let mediumLegacyText = String(repeating: "Text ", count: 7_000)
+    legacyHist.upsert(TranscriptionResult(sourceName: "Langes Memo", text: mediumLegacyText, format: .text, detectedLanguage: "de", durationMs: 4000, createdAt: t0.addingTimeInterval(1)), at: t0.addingTimeInterval(1))
+    migBackend.writeData(try legacyVocabEncoder.encode(legacyHist), forKey: TranscriptHistoryKVSSync.legacyPlaintextKey)
+
+    // Ohne Schlüsselbund darf Migration den Alt-Klartext nicht anrühren
+    migKeychain.shouldFailKeychain = true
+    let migVocabSync = VocabularyKVSSync(backend: migBackend, keyProvider: migKeychain)
+    #expect(throws: SyncCryptoError.self) {
+        _ = try migVocabSync.sync(localState: VocabularySyncState(), now: t0)
+    }
+    #expect(migBackend.readData(forKey: VocabularyKVSSync.legacyPlaintextKey) != nil)
+
+    // Mit Schlüsselbund: Alt-Daten werden übernommen, authentifiziert markiert und erst NACH lokaler Sicherung bereinigt
+    migKeychain.shouldFailKeychain = false
+    let migVocabRes = try migVocabSync.sync(localState: VocabularySyncState(), now: t0)
+    #expect(migVocabRes.merged.vocabulary.rules.contains { $0.canonical == "LegacyBegriff" })
+    #expect(migVocabRes.merged.didCompleteLegacyMigration == true)
+    #expect(migVocabRes.shouldScrubLegacyKey == true)
+    // Vor explizitem scrubLegacyPlaintextKey (nach lokalem Speichern) liegt Alt-Schlüssel noch unverändert vor
+    #expect(migBackend.readData(forKey: VocabularyKVSSync.legacyPlaintextKey) != nil)
+    migVocabSync.scrubLegacyPlaintextKey()
+    #expect(migBackend.readEntry(forKey: VocabularyKVSSync.legacyPlaintextKey) == .missing)
+    let migVocabRaw = try #require(migBackend.readData(forKey: VocabularyKVSSync.storageKey))
+    #expect(!(String(data: migVocabRaw, encoding: .utf8) ?? "").contains("LegacyBegriff"))
+
+    // Nach abgeschlossener Migration darf erneutes Einschleusen von Klartext in den Alt-Schlüssel NICHT übernommen werden!
+    var injectedLegacy = VocabularySyncState()
+    injectedLegacy.upsertRule(VocabRule(canonical: "Eingeschleust", aliases: ["Bad"]), at: t0.addingTimeInterval(60))
+    migBackend.writeData(try legacyVocabEncoder.encode(injectedLegacy), forKey: VocabularyKVSSync.legacyPlaintextKey)
+    let afterInjection = try migVocabSync.sync(localState: migVocabRes.merged, now: t0.addingTimeInterval(65))
+    #expect(!afterInjection.merged.vocabulary.rules.contains { $0.canonical == "Eingeschleust" })
+
+    // Verlauf-Migration: scheitert die lokale Sicherung, bleibt Cloud unberührt (kein vorzeitiges didCompleteLegacyMigration)
+    let migHistSync = TranscriptHistoryKVSSync(backend: migBackend, keyProvider: migKeychain)
+    #expect(throws: NSError.self) {
+        _ = try migHistSync.sync(localState: TranscriptHistorySyncState()) { _ in
+            throw NSError(domain: "test", code: 1)
+        }
+    }
+    #expect(migBackend.readEntry(forKey: TranscriptHistoryKVSSync.storageKey) == .missing)
+    #expect(migBackend.readData(forKey: TranscriptHistoryKVSSync.legacyPlaintextKey) != nil)
+
+    // Bei erfolgreicher lokaler Sicherung bleiben sowohl kurzer Text als auch 35-KB-Text verlustfrei erhalten
+    let migHistRes = try migHistSync.sync(localState: TranscriptHistorySyncState()) { merged in
+        Set(merged.entries.keys)
+    }
+    #expect(migHistRes.merged.orderedResults().count == 2)
+    #expect(migHistRes.merged.orderedResults().contains { $0.text == "Alter Build-3-Text" })
+    #expect(migHistRes.merged.orderedResults().contains { $0.text == mediumLegacyText })
+    #expect(migHistRes.merged.didCompleteLegacyMigration == true)
+    #expect(migHistRes.shouldScrubLegacyKey == true)
+    migHistSync.scrubLegacyPlaintextKey()
+    #expect(migBackend.readEntry(forKey: TranscriptHistoryKVSSync.legacyPlaintextKey) == .missing)
+    let migHistRaw = try #require(migBackend.readData(forKey: TranscriptHistoryKVSSync.storageKey))
+    #expect(!(String(data: migHistRaw, encoding: .utf8) ?? "").contains("Alter Build-3-Text"))
 }
 
 #if os(macOS)
