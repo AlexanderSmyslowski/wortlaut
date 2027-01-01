@@ -32,7 +32,7 @@ struct WortlautIOSApp: App {
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .active:
-                    appState.processSharedInbox()
+                    appState.handleAppBecameActive()
                 case .background:
                     appState.handleAppMovedToBackground()
                 default:

@@ -76,15 +76,35 @@ final class AppState {
     var errorMessage: String?
 
     var history: [TranscriptionResult] = []
-    var selectedResultID: UUID?
+    var selectedResultID: UUID? {
+        didSet {
+            if let id = selectedResult?.id {
+                recomputeLearnedSuggestions(for: id)
+            } else {
+                pendingLearnedSuggestions = []
+            }
+        }
+    }
 
-    // Wörterbuch (lokal oder iCloud Drive)
+    // 1-Tipp-Lernen beim Korrigieren
+    var pendingLearnedSuggestions: [LearnedRuleSuggestion] = []
+    var learnedRuleFeedback: String?
+    private var originalTextByResultID: [UUID: String] = [:]
+    private var dismissedSuggestionIDsByResult: [UUID: Set<String>] = [:]
+
+    // Wörterbuch (lokal, iCloud Drive + optional stiller iCloud-KVS-Sync bei signierten Builds)
     var vocabularyLocation: VocabularyLocation = .local
     var vocabularyURL: URL
     var vocabulary: Vocabulary = Vocabulary()
     var vocabularyLoadError: String?
     var vocabularyErrorMessage: String?
+    var vocabularyStatusMessage: String?
     var lastRemovedRule: VocabRule?
+    private var vocabularySyncState = VocabularySyncState()
+    private let kvsSync = VocabularyKVSSync()
+    private static let macICloudAccountTokenKey = "wortlaut.mac.icloudAccountToken"
+    private var kvsPausedDueToAccountChange: Bool = false
+    @ObservationIgnored nonisolated(unsafe) private var kvsObserver: NSObjectProtocol?
 
     // Lokale API (127.0.0.1)
     var apiEnabled: Bool = false
@@ -199,6 +219,17 @@ final class AppState {
 
         if let savedFolder = defaults.string(forKey: "wortlaut.watchFolderPath") {
             self.watchFolderPath = savedFolder
+        }
+
+        if VocabularyKVSSync.isAvailableInCurrentProcess() {
+            observeICloudKVSSync()
+            syncVocabularyWithICloudIfAvailable()
+        }
+    }
+
+    deinit {
+        if let observer = kvsObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -357,11 +388,16 @@ final class AppState {
                 }
             }
             do {
-                let result = try await engine.transcribe(req, vocabulary: currentVocab)
+                var result = try await engine.transcribe(req, vocabulary: currentVocab)
                 guard !Task.isCancelled, let self else { return }
+                if next.removeParent {
+                    result.sourceName = TranscriptionResult.recordingDisplayTitle(for: result.createdAt)
+                }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
                 self.history.insert(result, at: 0)
+                self.originalTextByResultID[result.id] = result.text
                 self.selectedResultID = result.id
+                self.recomputeLearnedSuggestions(for: result.id)
                 self.isTranscribing = false
                 self.activeFileName = nil
                 if next.autoCopy {
@@ -398,14 +434,146 @@ final class AppState {
         }
     }
 
-    // MARK: - Wörterbuch (lokal / iCloud Drive)
+    // MARK: - Inline-Korrektur & 1-Tipp-Lernen
+
+    func updateTranscriptText(for resultID: UUID, newText: String) {
+        guard let idx = history.firstIndex(where: { $0.id == resultID }) else { return }
+        if originalTextByResultID[resultID] == nil {
+            originalTextByResultID[resultID] = history[idx].text
+        }
+        history[idx].text = newText
+        learnedRuleFeedback = nil
+        if selectedResult?.id == resultID {
+            recomputeLearnedSuggestions(for: resultID)
+        }
+    }
+
+    func acceptLearnedSuggestion(_ suggestion: LearnedRuleSuggestion, for resultID: UUID) {
+        guard vocabularyLoadError == nil else {
+            vocabularyErrorMessage = "Speichern ist wegen eines Ladefehlers gesperrt."
+            return
+        }
+        addRule(canonical: suggestion.canonical, aliasesRaw: suggestion.alias)
+        guard vocabularyErrorMessage == nil else { return }
+        dismissedSuggestionIDsByResult[resultID, default: []].insert(suggestion.id)
+        recomputeLearnedSuggestions(for: resultID)
+        learnedRuleFeedback = "Regel „\(suggestion.alias)“ → „\(suggestion.canonical)“ gemerkt."
+    }
+
+    func dismissLearnedSuggestion(_ suggestion: LearnedRuleSuggestion, for resultID: UUID) {
+        dismissedSuggestionIDsByResult[resultID, default: []].insert(suggestion.id)
+        recomputeLearnedSuggestions(for: resultID)
+    }
+
+    private func recomputeLearnedSuggestions(for resultID: UUID) {
+        guard vocabularyLoadError == nil,
+              let current = history.first(where: { $0.id == resultID }),
+              let original = originalTextByResultID[resultID] else {
+            pendingLearnedSuggestions = []
+            return
+        }
+        let dismissed = dismissedSuggestionIDsByResult[resultID] ?? []
+        let candidates = CorrectionLearner.suggestRules(
+            original: original,
+            edited: current.text,
+            existing: vocabulary
+        )
+        pendingLearnedSuggestions = candidates.filter { !dismissed.contains($0.id) }
+    }
+
+    // MARK: - Wörterbuch (lokal / iCloud Drive / optional KVS)
+
+    private var shouldSyncKVS: Bool {
+        vocabularyLocation == .iCloudDrive
+            && !kvsPausedDueToAccountChange
+            && VocabularyKVSSync.isAvailableInCurrentProcess()
+    }
+
+    private func observeICloudKVSSync() {
+        kvsObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default,
+            queue: .main
+        ) { [weak self] notification in
+            let reason = notification.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if reason == NSUbiquitousKeyValueStoreAccountChange {
+                    if let saved = UserDefaults.standard.data(forKey: Self.macICloudAccountTokenKey),
+                       let current = VocabularyKVSSync.currentAccountTokenData(),
+                       saved != current {
+                        self.kvsPausedDueToAccountChange = true
+                        return
+                    }
+                }
+                self.syncVocabularyWithICloudIfAvailable()
+            }
+        }
+    }
+
+    private func checkMacAccountMismatch() -> Bool {
+        guard let current = VocabularyKVSSync.currentAccountTokenData() else { return false }
+        if let saved = UserDefaults.standard.data(forKey: Self.macICloudAccountTokenKey) {
+            if saved != current {
+                kvsPausedDueToAccountChange = true
+                return true
+            }
+        } else {
+            UserDefaults.standard.set(current, forKey: Self.macICloudAccountTokenKey)
+        }
+        return false
+    }
+
+    private func syncVocabularyWithICloudIfAvailable() {
+        guard vocabularyLoadError == nil, shouldSyncKVS else { return }
+        guard !checkMacAccountMismatch() else { return }
+        do {
+            let currentLocal = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabularyURL)
+            let outcome = try kvsSync.sync(localState: currentLocal)
+            if outcome.didChangeLocal || outcome.merged != vocabularySyncState {
+                try VocabularyKVSSync.saveLocalState(outcome.merged, vocabularyURL: vocabularyURL)
+                vocabularySyncState = outcome.merged
+                vocabulary = outcome.merged.vocabulary
+                if let currentID = selectedResult?.id {
+                    recomputeLearnedSuggestions(for: currentID)
+                }
+            }
+            if let token = VocabularyKVSSync.currentAccountTokenData() {
+                UserDefaults.standard.set(token, forKey: Self.macICloudAccountTokenKey)
+            }
+        } catch {
+            // Direkt lokaler Fallback ohne Datenverlust.
+        }
+    }
+
+    private func mutateAndPersistVocabulary(_ mutation: (inout VocabularySyncState) -> Void) throws {
+        var nextState = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabularyURL)
+        mutation(&nextState)
+        try VocabularyKVSSync.saveLocalState(nextState, vocabularyURL: vocabularyURL)
+        vocabularySyncState = nextState
+        vocabulary = nextState.vocabulary
+        if shouldSyncKVS && !checkMacAccountMismatch() {
+            if let outcome = try? kvsSync.sync(localState: nextState) {
+                if outcome.didChangeLocal {
+                    try? VocabularyKVSSync.saveLocalState(outcome.merged, vocabularyURL: vocabularyURL)
+                    vocabularySyncState = outcome.merged
+                    vocabulary = outcome.merged.vocabulary
+                }
+                if let token = VocabularyKVSSync.currentAccountTokenData() {
+                    UserDefaults.standard.set(token, forKey: Self.macICloudAccountTokenKey)
+                }
+            }
+        }
+    }
 
     func reloadVocabulary() {
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
         do {
             let resolvedURL = try VocabularyStore.url(for: vocabularyLocation)
             self.vocabularyURL = resolvedURL
-            self.vocabulary = try Vocabulary.load(from: resolvedURL)
+            self.vocabularySyncState = try VocabularyKVSSync.loadLocalState(vocabularyURL: resolvedURL)
+            self.vocabulary = self.vocabularySyncState.vocabulary
             self.vocabularyLoadError = nil
         } catch {
             self.vocabularyLoadError = "Bestehendes Wörterbuch konnte nicht geladen werden (\(error.localizedDescription)). Speichern ist gesperrt, bis die Datei geprüft oder neu angelegt wird."
@@ -415,25 +583,32 @@ final class AppState {
     func setVocabularyLocation(_ newLocation: VocabularyLocation) {
         guard newLocation != vocabularyLocation else { return }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
 
         do {
             let targetURL = try VocabularyStore.url(for: newLocation)
-            let existingTarget = try Vocabulary.load(from: targetURL)
+            let existingTargetState = try VocabularyKVSSync.loadLocalState(vocabularyURL: targetURL)
             // Nur zusammenführen, wenn aktuelles Wörterbuch fehlerfrei geladen war; sonst Ziel-Wörterbuch sauber laden.
-            let nextVocab: Vocabulary
+            let nextState: VocabularySyncState
             if vocabularyLoadError == nil {
-                nextVocab = VocabularyStore.merge(primary: existingTarget, secondary: vocabulary)
-                try nextVocab.save(to: targetURL)
+                let currentLocal = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabularyURL)
+                nextState = VocabularySyncState.merge(local: existingTargetState, remote: currentLocal)
+                try VocabularyKVSSync.saveLocalState(nextState, vocabularyURL: targetURL)
             } else {
-                nextVocab = existingTarget
+                nextState = existingTargetState
             }
 
             vocabularyLocation = newLocation
             vocabularyURL = targetURL
-            vocabulary = nextVocab
+            vocabularySyncState = nextState
+            vocabulary = nextState.vocabulary
             vocabularyLoadError = nil
             lastRemovedRule = nil
             UserDefaults.standard.set(newLocation.rawValue, forKey: "wortlaut.vocabularyLocation")
+            if newLocation == .iCloudDrive {
+                kvsPausedDueToAccountChange = false
+                syncVocabularyWithICloudIfAvailable()
+            }
         } catch {
             vocabularyErrorMessage = "Speicherort konnte nicht gewechselt werden: \(error.localizedDescription)"
         }
@@ -441,19 +616,19 @@ final class AppState {
 
     func resetCorruptVocabulary() {
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
         do {
             let resolvedURL = try VocabularyStore.url(for: vocabularyLocation)
-            if FileManager.default.fileExists(atPath: resolvedURL.path) {
-                let backupURL = resolvedURL.deletingPathExtension()
-                    .appendingPathExtension("sicherung-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6)).json")
-                try FileManager.default.copyItem(at: resolvedURL, to: backupURL)
-            }
-            let empty = Vocabulary()
-            try empty.save(to: resolvedURL)
+            let suffix = "sicherung-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))"
+            try VocabularyKVSSync.backupCorruptFiles(vocabularyURL: resolvedURL, suffix: suffix)
+            let emptyState = VocabularySyncState()
+            try VocabularyKVSSync.saveLocalState(emptyState, vocabularyURL: resolvedURL)
             vocabularyURL = resolvedURL
-            vocabulary = empty
+            vocabularySyncState = emptyState
+            vocabulary = Vocabulary()
             vocabularyLoadError = nil
             lastRemovedRule = nil
+            syncVocabularyWithICloudIfAvailable()
         } catch {
             vocabularyLoadError = "Sicherung der bestehenden Datei fehlgeschlagen (\(error.localizedDescription)). Das Wörterbuch wurde nicht überschrieben."
         }
@@ -462,6 +637,7 @@ final class AppState {
     func addRule(canonical: String, aliasesRaw: String) {
         guard vocabularyLoadError == nil else { return }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
         let trimmed = canonical.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let aliases = aliasesRaw
@@ -469,27 +645,44 @@ final class AppState {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        var next = vocabulary
-        next.rules.append(VocabRule(canonical: trimmed, aliases: aliases))
         do {
-            try next.save(to: vocabularyURL)
-            vocabulary = next
+            try mutateAndPersistVocabulary { state in
+                state.upsertRule(VocabRule(canonical: trimmed, aliases: aliases))
+            }
             lastRemovedRule = nil
         } catch {
             vocabularyErrorMessage = "Begriff konnte nicht gespeichert werden: \(error.localizedDescription)"
         }
     }
 
+    func installStarterPack(_ pack: VocabularyStarterPack) {
+        guard vocabularyLoadError == nil else { return }
+        vocabularyErrorMessage = nil
+        let beforeCount = vocabulary.rules.count
+        do {
+            try mutateAndPersistVocabulary { state in
+                state.mergeIncomingVocabulary(Vocabulary(rules: pack.rules))
+            }
+            lastRemovedRule = nil
+            let added = max(0, vocabulary.rules.count - beforeCount)
+            vocabularyStatusMessage = added > 0
+                ? "Starterset „\(pack.title)“ geladen (\(added) neue Begriffe)."
+                : "Starterset „\(pack.title)“ ist bereits vollständig enthalten."
+        } catch {
+            vocabularyErrorMessage = "Starterset konnte nicht gespeichert werden: \(error.localizedDescription)"
+        }
+    }
+
     func removeRule(id: UUID) {
         guard vocabularyLoadError == nil else { return }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
         guard let removed = vocabulary.rules.first(where: { $0.id == id }) else { return }
 
-        var next = vocabulary
-        next.rules.removeAll { $0.id == id }
         do {
-            try next.save(to: vocabularyURL)
-            vocabulary = next
+            try mutateAndPersistVocabulary { state in
+                state.removeRule(canonical: removed.canonical)
+            }
             lastRemovedRule = removed
         } catch {
             vocabularyErrorMessage = "Begriff konnte nicht entfernt werden: \(error.localizedDescription)"
@@ -499,12 +692,12 @@ final class AppState {
     func undoLastRemove() {
         guard vocabularyLoadError == nil, let rule = lastRemovedRule else { return }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
 
-        var next = vocabulary
-        next.rules.append(rule)
         do {
-            try next.save(to: vocabularyURL)
-            vocabulary = next
+            try mutateAndPersistVocabulary { state in
+                state.upsertRule(rule)
+            }
             lastRemovedRule = nil
         } catch {
             vocabularyErrorMessage = "Rückgängig konnte nicht gespeichert werden: \(error.localizedDescription)"

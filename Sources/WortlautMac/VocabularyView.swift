@@ -35,6 +35,15 @@ struct VocabularyView: View {
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
+            if let status = state.vocabularyStatusMessage {
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let loadErr = state.vocabularyLoadError {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(loadErr)
@@ -56,6 +65,24 @@ struct VocabularyView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Optionales Starterset „\(VocabularyStarterPack.techAndOffice.title)“")
+                        .font(.callout.weight(.medium))
+                    Text(VocabularyStarterPack.techAndOffice.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Starterset laden") {
+                    state.installStarterPack(.techAndOffice)
+                }
+                .buttonStyle(.bordered)
+                .disabled(state.vocabularyLoadError != nil)
+            }
+            .padding(12)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
 
             HStack(alignment: .bottom, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {

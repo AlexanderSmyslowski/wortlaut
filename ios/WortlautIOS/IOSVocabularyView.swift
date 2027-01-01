@@ -1,17 +1,15 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import WortlautCore
 
 struct IOSVocabularyView: View {
     @Bindable var appState: IOSAppState
     @State private var canonicalInput = ""
     @State private var aliasesInput = ""
-    @State private var showJSONImporter = false
 
     var body: some View {
         NavigationStack {
             Form {
-                locationSection
+                syncStatusSection
 
                 if let loadError = appState.vocabularyLoadError {
                     Section {
@@ -42,6 +40,21 @@ struct IOSVocabularyView: View {
                     }
                 }
 
+                if let status = appState.vocabularyStatusMessage {
+                    Section {
+                        HStack {
+                            Text(status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("OK") {
+                                appState.vocabularyStatusMessage = nil
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                        }
+                    }
+                }
+
                 if let undoRule = appState.deletedRuleForUndo {
                     Section {
                         HStack {
@@ -57,66 +70,51 @@ struct IOSVocabularyView: View {
                 }
 
                 addRuleSection
+                starterPackSection
                 rulesListSection
             }
             .navigationTitle("Wörterbuch")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showJSONImporter = true
-                    } label: {
-                        Label("JSON importieren", systemImage: "square.and.arrow.down")
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(appState.vocabularyLoadError != nil)
-                }
-            }
-            .fileImporter(
-                isPresented: $showJSONImporter,
-                allowedContentTypes: [.json],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let first = urls.first {
-                        appState.importVocabularyFile(from: first)
-                    }
-                case .failure(let error):
-                    appState.vocabularyErrorMessage = error.localizedDescription
-                }
-            }
         }
     }
 
-    private var locationSection: some View {
+    private var syncStatusSection: some View {
         Section {
-            if appState.isICloudDriveAvailable {
-                Picker("Speicherort", selection: Binding(
-                    get: { appState.vocabularyLocation },
-                    set: { appState.switchVocabularyLocation(to: $0) }
-                )) {
-                    ForEach(VocabularyLocation.allCases) { loc in
-                        Text(loc.label).tag(loc)
+            Toggle(
+                "iCloud-Abgleich",
+                isOn: Binding(
+                    get: { appState.isICloudSyncEnabled },
+                    set: { appState.setICloudSyncEnabled($0) }
+                )
+            )
+            .frame(minHeight: 44)
+
+            LabeledContent("Status", value: appState.iCloudSyncStatusLabel)
+                .frame(minHeight: 44)
+
+            if appState.iCloudAccountChangedPendingDecision {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Das Apple-iCloud-Konto auf diesem Gerät wurde gewechselt. Um Ihre Begriffe zu schützen, ist der Abgleich pausiert.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Button("Nur lokal bleiben") {
+                            appState.keepVocabularyLocalOnly()
+                        }
+                        .frame(minHeight: 44)
+                        .buttonStyle(.bordered)
+
+                        Button("Konto abgleichen") {
+                            appState.adoptCurrentICloudAccountAndSync()
+                        }
+                        .frame(minHeight: 44)
+                        .buttonStyle(.borderedProminent)
                     }
                 }
-                .frame(minHeight: 44)
-            } else {
-                LabeledContent("Speicherort", value: VocabularyLocation.local.label)
-                    .frame(minHeight: 44)
-                Text("Das Wörterbuch wird lokal auf diesem iPhone gespeichert. Über den Import oben rechts können Sie eine vocabulary.json direkt aus iCloud Drive oder Dateien übernehmen.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
             }
-
-            if let json = appState.exportedVocabularyJSONString(), !appState.vocabulary.rules.isEmpty {
-                ShareLink(item: json, subject: Text("Wortlaut Wörterbuch")) {
-                    Label("Wörterbuch als JSON teilen", systemImage: "square.and.arrow.up")
-                        .frame(minHeight: 44)
-                }
-            }
-        } header: {
-            Text("Speicherort")
+        } footer: {
+            Text("Wenn aktiviert, gleicht Wortlaut ausschließlich Ihre Wörterbuch-Begriffe über Ihr privates Apple-iCloud-Konto ab – niemals Audio oder Transkripte. Deaktiviert bleiben alle Begriffe ausschließlich lokal.")
         }
     }
 
@@ -151,10 +149,34 @@ struct IOSVocabularyView: View {
         }
     }
 
+    private var starterPackSection: some View {
+        let pack = VocabularyStarterPack.techAndOffice
+        return Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Starterset „\(pack.title)“")
+                    .font(.subheadline.weight(.semibold))
+                Text(pack.subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+            Button {
+                appState.installStarterPack(pack)
+            } label: {
+                Label("Starterset „\(pack.title)“ laden", systemImage: "tray.and.arrow.down")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .disabled(appState.vocabularyLoadError != nil)
+        } header: {
+            Text("Schnellstart (optional)")
+        }
+    }
+
     private var rulesListSection: some View {
         Section {
             if appState.vocabulary.rules.isEmpty {
-                Text("Noch keine eigenen Begriffe hinterlegt.")
+                Text("Noch keine eigenen Begriffe hinterlegt. Nutzen Sie oben das Starterset oder korrigieren Sie ein Wort direkt im Transkript.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(minHeight: 44)

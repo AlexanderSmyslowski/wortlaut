@@ -203,16 +203,42 @@ struct TranscribeView: View {
                             .monospacedDigit()
                     }
 
-                    ScrollView {
-                        Text(result.text)
-                            .textSelection(.enabled)
-                            .font(.body)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                    }
+                    TextEditor(text: Binding(
+                        get: { result.text },
+                        set: { state.updateTranscriptText(for: result.id, newText: $0) }
+                    ))
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
                     .frame(maxWidth: .infinity, minHeight: 140)
                     .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel("Erkannter Text")
+                    .accessibilityLabel("Erkannter Text, direkt bearbeitbar")
+
+                    if let suggestion = state.pendingLearnedSuggestions.first {
+                        HStack(spacing: 10) {
+                            Text("„\(suggestion.alias)“ → „\(suggestion.canonical)“ als Regel merken?")
+                                .font(.callout)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Merken") {
+                                state.acceptLearnedSuggestion(suggestion, for: result.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button {
+                                state.dismissLearnedSuggestion(suggestion, for: result.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Vorschlag verwerfen")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    } else if let feedback = state.learnedRuleFeedback {
+                        Text(feedback)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
 
                     HStack(spacing: 12) {
                         let isCopied = copiedID == result.id || state.lastAutoCopiedID == result.id

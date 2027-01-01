@@ -5,6 +5,7 @@ import WortlautCore
 struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
+    @FocusState private var isTranscriptFocused: Bool
 
     private static let importTypes: [UTType] = [
         .audio,
@@ -49,6 +50,24 @@ struct IOSTranscribeView: View {
                     }
                     .frame(minWidth: 44, minHeight: 44)
                     .disabled(appState.isRecordingBusy)
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Fertig") {
+                        isTranscriptFocused = false
+                        if let id = appState.selectedResult?.id {
+                            appState.finishEditingTranscript(for: id)
+                        }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onChange(of: appState.selectedResult?.id) { _, _ in
+                isTranscriptFocused = false
+            }
+            .onChange(of: isTranscriptFocused) { oldValue, newValue in
+                if oldValue && !newValue, let id = appState.selectedResult?.id {
+                    appState.finishEditingTranscript(for: id)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -141,6 +160,7 @@ struct IOSTranscribeView: View {
             }
             .padding(16)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground))
     }
 
@@ -206,22 +226,61 @@ struct IOSTranscribeView: View {
 
     private func resultCard(_ result: TranscriptionResult) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(result.sourceName)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(result.sourceName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text("\(result.detectedLanguage.uppercased()) · \(result.durationMs) ms")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
-                Text("\(result.detectedLanguage.uppercased()) · \(result.durationMs) ms")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if isTranscriptFocused {
+                    Button {
+                        isTranscriptFocused = false
+                        appState.finishEditingTranscript(for: result.id)
+                    } label: {
+                        Text("Fertig")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Text("Tippen zum Bearbeiten")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Divider()
 
-            Text(result.text)
-                .font(.body)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            TextEditor(text: Binding(
+                get: { result.text },
+                set: { appState.updateTranscriptText(for: result.id, newText: $0) }
+            ))
+            .focused($isTranscriptFocused)
+            .font(.body)
+            .frame(minHeight: 120)
+            .scrollContentBackground(.hidden)
+            .padding(8)
+            .background(
+                Color(.tertiarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(
+                        isTranscriptFocused ? Color.accentColor.opacity(0.6) : Color.clear,
+                        lineWidth: 1.5
+                    )
+            )
+            .accessibilityLabel("Erkannter Text, direkt bearbeitbar")
+
+            if let suggestion = appState.pendingLearnedSuggestions.first {
+                learnedSuggestionChip(suggestion, resultID: result.id)
+            }
 
             HStack(spacing: 10) {
                 let isCopied = appState.copiedResultID == result.id
@@ -260,6 +319,39 @@ struct IOSTranscribeView: View {
         }
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func learnedSuggestionChip(_ suggestion: LearnedRuleSuggestion, resultID: UUID) -> some View {
+        HStack(spacing: 8) {
+            Text("„\(suggestion.alias)“ → „\(suggestion.canonical)“ als Regel merken?")
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                appState.acceptLearnedSuggestion(suggestion, for: resultID)
+            } label: {
+                Text("Merken")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+
+            Button {
+                appState.dismissLearnedSuggestion(suggestion, for: resultID)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Vorschlag verwerfen")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var emptyStateCard: some View {
@@ -303,7 +395,8 @@ struct IOSTranscribeView: View {
             VStack(spacing: 0) {
                 ForEach(Array(appState.results.enumerated()), id: \.element.id) { index, item in
                     Button {
-                        appState.selectedResultID = item.id
+                        isTranscriptFocused = false
+                        appState.selectResult(id: item.id)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {

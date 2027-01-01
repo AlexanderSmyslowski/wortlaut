@@ -10,7 +10,8 @@ import WortlautCore
 final class IOSAppState {
     private static let languageKey = "wortlaut.ios.language"
     private static let formatKey = "wortlaut.ios.format"
-    private static let vocabLocationKey = "wortlaut.ios.vocabularyLocation"
+    private static let iCloudSyncEnabledKey = "wortlaut.ios.icloudSyncEnabled"
+    private static let iCloudAccountTokenKey = "wortlaut.ios.icloudAccountToken"
 
     struct KeyboardRequest: Equatable, Sendable {
         let id: UUID
@@ -62,12 +63,17 @@ final class IOSAppState {
     var selectedFormat: OutputFormat {
         didSet { UserDefaults.standard.set(selectedFormat.rawValue, forKey: Self.formatKey) }
     }
-    var vocabularyLocation: VocabularyLocation
 
     var vocabulary: Vocabulary = Vocabulary()
     var vocabularyLoadError: String?
     var vocabularyErrorMessage: String?
+    var vocabularyStatusMessage: String?
     var deletedRuleForUndo: VocabRule?
+    var isICloudSyncEnabled: Bool = true
+    var iCloudAccountChangedPendingDecision: Bool = false
+    var iCloudSyncStatusLabel: String = "Aktiv (iCloud)"
+    var settingsStatusMessage: String?
+    var settingsErrorMessage: String?
 
     var isRecording: Bool = false
     var isStartingRecording: Bool = false
@@ -89,8 +95,16 @@ final class IOSAppState {
     var statusMessage: String?
     var copiedResultID: UUID?
 
+    // 1-Tipp-Lernen beim Korrigieren eines Transkripts
+    var pendingLearnedSuggestions: [LearnedRuleSuggestion] = []
+    private var originalTextByResultID: [UUID: String] = [:]
+    private var dismissedSuggestionIDsByResult: [UUID: Set<String>] = [:]
+
     private let engine = AppleSpeechEngine()
     private let recorder = AudioRecorder()
+    private let kvsSync = VocabularyKVSSync()
+    private var vocabularySyncState = VocabularySyncState()
+    @ObservationIgnored nonisolated(unsafe) private var kvsObserver: NSObjectProtocol?
 
     private var recordingTimerTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
@@ -103,16 +117,15 @@ final class IOSAppState {
     private var activeJobGeneration: UInt64 = 0
     private var activeInboxPaths: Set<String> = []
     private var copyResetTask: Task<Void, Never>?
+    private var keyboardEditSyncTask: Task<Void, Never>?
+    private var publishedKeyboardBridgeID: UUID?
+    private var hasPendingKeyboardEditSync: Bool = false
 
     var selectedResult: TranscriptionResult? {
         if let id = selectedResultID, let found = results.first(where: { $0.id == id }) {
             return found
         }
         return results.first
-    }
-
-    var isICloudDriveAvailable: Bool {
-        VocabularyStore.isICloudDriveAvailable()
     }
 
     var isRecordingBusy: Bool {
@@ -153,16 +166,22 @@ final class IOSAppState {
             self.selectedFormat = .text
         }
 
-        if let rawLoc = UserDefaults.standard.string(forKey: Self.vocabLocationKey),
-           let parsed = VocabularyLocation(rawValue: rawLoc),
-           (parsed == .local || VocabularyStore.isICloudDriveAvailable()) {
-            self.vocabularyLocation = parsed
+        if UserDefaults.standard.object(forKey: Self.iCloudSyncEnabledKey) != nil {
+            self.isICloudSyncEnabled = UserDefaults.standard.bool(forKey: Self.iCloudSyncEnabledKey)
         } else {
-            self.vocabularyLocation = .local
+            self.isICloudSyncEnabled = true
         }
 
         loadVocabulary()
         observeAudioInterruptions()
+        observeICloudKVSSync()
+        syncVocabularyWithICloud()
+    }
+
+    deinit {
+        if let observer = kvsObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     // MARK: - Audio Interruptions & Lifecycle
@@ -185,7 +204,78 @@ final class IOSAppState {
         }
     }
 
+    private func observeICloudKVSSync() {
+        kvsObserver = NotificationCenter.default.addObserver(
+            forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
+            object: NSUbiquitousKeyValueStore.default,
+            queue: .main
+        ) { [weak self] notification in
+            let reason = notification.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if reason == NSUbiquitousKeyValueStoreQuotaViolationChange {
+                    self.iCloudSyncStatusLabel = "Lokal (iCloud-Limit erreicht)"
+                    return
+                }
+                if reason == NSUbiquitousKeyValueStoreAccountChange {
+                    self.handleICloudAccountChanged()
+                    return
+                }
+                self.syncVocabularyWithICloud()
+            }
+        }
+    }
+
+    private func handleICloudAccountChanged() {
+        let currentToken = VocabularyKVSSync.currentAccountTokenData()
+        let savedToken = UserDefaults.standard.data(forKey: Self.iCloudAccountTokenKey)
+        if currentToken == nil {
+            iCloudAccountChangedPendingDecision = false
+            iCloudSyncStatusLabel = isICloudSyncEnabled ? "Lokal (iCloud abgemeldet)" : "Deaktiviert (nur lokal)"
+            return
+        }
+        if let savedToken, savedToken != currentToken {
+            // Niemals Wörterbuch-Daten oder Löschmarken von Konto A still in Konto B hochladen!
+            iCloudAccountChangedPendingDecision = true
+            iCloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+            return
+        }
+        iCloudAccountChangedPendingDecision = false
+        syncVocabularyWithICloud()
+    }
+
+    func setICloudSyncEnabled(_ enabled: Bool) {
+        isICloudSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.iCloudSyncEnabledKey)
+        if !enabled {
+            iCloudAccountChangedPendingDecision = false
+            iCloudSyncStatusLabel = "Deaktiviert (nur lokal)"
+        } else {
+            syncVocabularyWithICloud()
+        }
+    }
+
+    func adoptCurrentICloudAccountAndSync() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.iCloudAccountTokenKey)
+        }
+        iCloudAccountChangedPendingDecision = false
+        isICloudSyncEnabled = true
+        UserDefaults.standard.set(true, forKey: Self.iCloudSyncEnabledKey)
+        syncVocabularyWithICloud()
+    }
+
+    func keepVocabularyLocalOnly() {
+        setICloudSyncEnabled(false)
+    }
+
+    func handleAppBecameActive() {
+        processSharedInbox()
+        syncVocabularyWithICloud()
+    }
+
     func handleAppMovedToBackground() {
+        flushKeyboardEditSyncIfNeeded()
         preparedKeyboardRequest = nil
         handleRecordingInterrupted()
     }
@@ -218,7 +308,6 @@ final class IOSAppState {
         if !preserveStatus {
             statusMessage = nil
         }
-        // Übernimmt eine vorbereitete Tastatur-Anfrage erst nach explizitem Tipp des Nutzers auf „Aufnahme starten“.
         let claimedKeyboardRequest = preparedKeyboardRequest
         preparedKeyboardRequest = nil
         activeRecordingKeyboardRequest = claimedKeyboardRequest
@@ -308,7 +397,6 @@ final class IOSAppState {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, !Task.isCancelled else { break }
                 if !self.recorder.isRecording {
-                    // Recorder wurde extern gestoppt (z. B. Anruf/System): WAV sichern & Recorder sauber freigeben.
                     self.handleRecordingInterrupted()
                     break
                 }
@@ -396,8 +484,6 @@ final class IOSAppState {
     func handleIncomingURL(_ url: URL) {
         if let requestedLanguage = KeyboardDeepLink.parseDictateRequest(from: url) {
             selectedTab = 0
-            // Kein automatischer Mikrofonstart aus einem fremden URL-Aufruf:
-            // Nutzer bestätigt den Start explizit in der App; laufende Aufnahmen bleiben unberührt.
             if isRecordingBusy {
                 statusMessage = "Es läuft bereits eine Aufnahme. Ein neues Tastatur-Diktat kann danach gestartet werden."
                 return
@@ -419,16 +505,21 @@ final class IOSAppState {
 
     func publishResultToKeyboard(_ result: TranscriptionResult) {
         errorMessage = nil
+        keyboardEditSyncTask?.cancel()
+        keyboardEditSyncTask = nil
         do {
             let bridge = try KeyboardBridge.appGroup()
+            let bridgeID = UUID()
             let payload = KeyboardDictationResult(
-                id: result.id,
+                id: bridgeID,
                 text: result.text,
                 languageCode: result.detectedLanguage,
-                createdAt: result.createdAt
+                createdAt: Date()
             )
             try bridge.saveResult(payload)
             keyboardPublishedResultID = result.id
+            publishedKeyboardBridgeID = bridgeID
+            hasPendingKeyboardEditSync = false
             statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
         } catch {
             errorMessage = error.localizedDescription
@@ -533,7 +624,7 @@ final class IOSAppState {
         let job = jobQueue.removeFirst()
         queuedCount = jobQueue.count
         isTranscribing = true
-        currentJobName = job.url.lastPathComponent
+        currentJobName = job.isUserRecording ? "Aufnahme" : job.url.lastPathComponent
         errorMessage = nil
         statusMessage = nil
         preparedKeyboardRequest = nil
@@ -548,7 +639,6 @@ final class IOSAppState {
         drainingTask = nil
 
         activeTranscriptionTask = Task { [weak self] in
-            // Auf vollständigen Abschluss eines zuvor abgebrochenen Auftrags warten.
             if let previousTask {
                 await previousTask.value
             }
@@ -560,10 +650,13 @@ final class IOSAppState {
             }
 
             do {
-                let result = try await self.engine.transcribe(request, vocabulary: vocabSnapshot)
+                var result = try await self.engine.transcribe(request, vocabulary: vocabSnapshot)
                 guard !Task.isCancelled, self.activeJobGeneration == gen else {
                     self.cleanupCancelledJob(job)
                     return
+                }
+                if job.isUserRecording {
+                    result.sourceName = TranscriptionResult.recordingDisplayTitle(for: result.createdAt)
                 }
                 if job.cleanupDirectory {
                     try? FileManager.default.removeItem(at: job.url.deletingLastPathComponent())
@@ -574,22 +667,30 @@ final class IOSAppState {
                 }
                 self.results.insert(result, at: 0)
                 if self.results.count > 50 {
+                    let dropped = self.results.suffix(from: 50)
+                    for item in dropped {
+                        self.originalTextByResultID.removeValue(forKey: item.id)
+                        self.dismissedSuggestionIDsByResult.removeValue(forKey: item.id)
+                    }
                     self.results.removeLast(self.results.count - 50)
                 }
-                self.selectedResultID = result.id
+                self.originalTextByResultID[result.id] = result.text
+                self.selectResult(id: result.id)
 
-                // Nur explizit für die Tastatur bestimmte Aufträge veröffentlichen – private Importe bleiben privat.
                 if job.publishToKeyboard {
                     do {
                         let bridge = try KeyboardBridge.appGroup()
+                        let bridgeID = UUID()
                         let payload = KeyboardDictationResult(
-                            id: result.id,
+                            id: bridgeID,
                             text: result.text,
                             languageCode: result.detectedLanguage,
                             createdAt: result.createdAt
                         )
                         try bridge.saveResult(payload)
                         self.keyboardPublishedResultID = result.id
+                        self.publishedKeyboardBridgeID = bridgeID
+                        self.hasPendingKeyboardEditSync = false
                         self.statusMessage = "Text für die Wortlaut-Tastatur bereitgestellt."
                     } catch {
                         self.errorMessage = "Tastatur-Übergabe fehlgeschlagen: \(error.localizedDescription)"
@@ -609,7 +710,6 @@ final class IOSAppState {
                     return
                 }
                 if job.isUserRecording {
-                    // Eigene Sprachaufnahme bei Transkriptionsfehler nicht löschen – erneuter Versuch bleibt möglich.
                     self.storeFailedRecording(job)
                 } else if job.cleanupDirectory {
                     try? FileManager.default.removeItem(at: job.url.deletingLastPathComponent())
@@ -629,6 +729,131 @@ final class IOSAppState {
         }
     }
 
+    // MARK: - Inline-Korrektur & 1-Tipp-Lernen
+
+    func selectResult(id: UUID) {
+        selectedResultID = id
+        recomputeLearnedSuggestions(for: id)
+    }
+
+    func updateTranscriptText(for resultID: UUID, newText: String) {
+        guard let idx = results.firstIndex(where: { $0.id == resultID }) else { return }
+        guard results[idx].text != newText else { return }
+        if originalTextByResultID[resultID] == nil {
+            originalTextByResultID[resultID] = results[idx].text
+        }
+        results[idx].text = newText
+        if selectedResult?.id == resultID {
+            recomputeLearnedSuggestions(for: resultID)
+        }
+        if keyboardPublishedResultID == resultID, let expectedBridgeID = publishedKeyboardBridgeID {
+            hasPendingKeyboardEditSync = true
+            scheduleKeyboardBridgeRefresh(for: resultID, expectedBridgeID: expectedBridgeID)
+        }
+    }
+
+    func finishEditingTranscript(for resultID: UUID) {
+        if keyboardPublishedResultID == resultID, hasPendingKeyboardEditSync {
+            flushKeyboardEditSyncIfNeeded()
+        }
+        if selectedResult?.id == resultID {
+            recomputeLearnedSuggestions(for: resultID)
+        }
+    }
+
+    private func scheduleKeyboardBridgeRefresh(for resultID: UUID, expectedBridgeID: UUID) {
+        keyboardEditSyncTask?.cancel()
+        keyboardEditSyncTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.writePublishedResultToKeyboardBridge(resultID: resultID, expectedBridgeID: expectedBridgeID)
+        }
+    }
+
+    private func flushKeyboardEditSyncIfNeeded() {
+        keyboardEditSyncTask?.cancel()
+        keyboardEditSyncTask = nil
+        guard hasPendingKeyboardEditSync,
+              let publishedID = keyboardPublishedResultID,
+              let expectedBridgeID = publishedKeyboardBridgeID else {
+            return
+        }
+        writePublishedResultToKeyboardBridge(resultID: publishedID, expectedBridgeID: expectedBridgeID)
+    }
+
+    private func writePublishedResultToKeyboardBridge(resultID: UUID, expectedBridgeID: UUID) {
+        // Schutz gegen verzögerte Tasks: nur ausführen, wenn derselbe Eintrag mit derselben Bridge-ID noch aktiv ist.
+        guard keyboardPublishedResultID == resultID,
+              publishedKeyboardBridgeID == expectedBridgeID else {
+            return
+        }
+        guard let result = results.first(where: { $0.id == resultID }) else {
+            hasPendingKeyboardEditSync = false
+            return
+        }
+        do {
+            let bridge = try KeyboardBridge.appGroup()
+            let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                _ = try? bridge.clearLatestResult(ifMatching: expectedBridgeID)
+                keyboardPublishedResultID = nil
+                publishedKeyboardBridgeID = nil
+                hasPendingKeyboardEditSync = false
+                return
+            }
+
+            let updatedBridgeID = UUID()
+            let payload = KeyboardDictationResult(
+                id: updatedBridgeID,
+                text: result.text,
+                languageCode: result.detectedLanguage,
+                createdAt: Date()
+            )
+            // Atomarer ID-Check + Schreibvorgang in einer einzigen koordinierten Transaktion:
+            // Wurde der Text in der Tastatur gelöscht oder ersetzt, niemals wiederbeleben!
+            let didReplace = try bridge.replaceResult(payload, ifMatching: expectedBridgeID)
+            if didReplace {
+                publishedKeyboardBridgeID = updatedBridgeID
+            } else {
+                keyboardPublishedResultID = nil
+                publishedKeyboardBridgeID = nil
+            }
+            hasPendingKeyboardEditSync = false
+        } catch {
+            // Still bleiben während der Eingabe; explizites Antippen von „In Tastatur“ meldet ggf. Fehler.
+        }
+    }
+
+    func acceptLearnedSuggestion(_ suggestion: LearnedRuleSuggestion, for resultID: UUID) {
+        guard addVocabularyRule(canonical: suggestion.canonical, aliasesRaw: suggestion.alias) else {
+            return
+        }
+        dismissedSuggestionIDsByResult[resultID, default: []].insert(suggestion.id)
+        recomputeLearnedSuggestions(for: resultID)
+        statusMessage = "Regel „\(suggestion.alias)“ → „\(suggestion.canonical)“ gemerkt."
+    }
+
+    func dismissLearnedSuggestion(_ suggestion: LearnedRuleSuggestion, for resultID: UUID) {
+        dismissedSuggestionIDsByResult[resultID, default: []].insert(suggestion.id)
+        recomputeLearnedSuggestions(for: resultID)
+    }
+
+    private func recomputeLearnedSuggestions(for resultID: UUID) {
+        guard vocabularyLoadError == nil,
+              let current = results.first(where: { $0.id == resultID }),
+              let original = originalTextByResultID[resultID] else {
+            pendingLearnedSuggestions = []
+            return
+        }
+        let dismissed = dismissedSuggestionIDsByResult[resultID] ?? []
+        let candidates = CorrectionLearner.suggestRules(
+            original: original,
+            edited: current.text,
+            existing: vocabulary
+        )
+        pendingLearnedSuggestions = candidates.filter { !dismissed.contains($0.id) }
+    }
+
     // MARK: - Clipboard
 
     func copyResult(_ result: TranscriptionResult) {
@@ -644,83 +869,151 @@ final class IOSAppState {
         }
     }
 
-    // MARK: - Vocabulary
+    // MARK: - Vocabulary & Stiller iCloud-KVS-Sync
+
+    private var localVocabularyURL: URL {
+        VocabularyStore.localURL()
+    }
 
     func loadVocabulary() {
         vocabularyLoadError = nil
         vocabularyErrorMessage = nil
 
-        let targetURL: URL
         do {
-            targetURL = try VocabularyStore.url(for: vocabularyLocation)
-        } catch {
-            vocabularyLoadError = error.localizedDescription
-            vocabulary = Vocabulary()
-            return
-        }
-
-        do {
-            vocabulary = try Vocabulary.load(from: targetURL)
+            vocabularySyncState = try VocabularyKVSSync.loadLocalState(vocabularyURL: localVocabularyURL)
+            vocabulary = vocabularySyncState.vocabulary
         } catch {
             vocabularyLoadError = "Wörterbuch konnte nicht geladen werden (\(error.localizedDescription)). Speichern ist gesperrt, bis das Wörterbuch wiederhergestellt oder neu gestartet wird."
+            vocabularySyncState = VocabularySyncState()
             vocabulary = Vocabulary()
         }
     }
 
-    func switchVocabularyLocation(to newLocation: VocabularyLocation) {
-        guard newLocation != vocabularyLocation else { return }
-        vocabularyErrorMessage = nil
-
-        if newLocation == .iCloudDrive && !VocabularyStore.isICloudDriveAvailable() {
-            vocabularyErrorMessage = VocabularyStoreError.iCloudDriveUnavailable.localizedDescription
+    func syncVocabularyWithICloud() {
+        guard vocabularyLoadError == nil else { return }
+        guard isICloudSyncEnabled else {
+            iCloudSyncStatusLabel = "Deaktiviert (nur lokal)"
             return
         }
-
-        let targetURL: URL
-        do {
-            targetURL = try VocabularyStore.url(for: newLocation)
-        } catch {
-            vocabularyErrorMessage = error.localizedDescription
+        guard VocabularyKVSSync.isAvailableInCurrentProcess() else {
+            iCloudSyncStatusLabel = "Lokal (iCloud nicht angemeldet)"
+            return
+        }
+        if checkAccountMismatchBeforeSync() {
             return
         }
 
         do {
-            let remoteVocab = try Vocabulary.load(from: targetURL)
-            let merged = VocabularyStore.merge(primary: vocabulary, secondary: remoteVocab)
-            try merged.save(to: targetURL)
-            vocabulary = merged
-            vocabularyLocation = newLocation
-            vocabularyLoadError = nil
-            UserDefaults.standard.set(newLocation.rawValue, forKey: Self.vocabLocationKey)
+            let currentLocal = try VocabularyKVSSync.loadLocalState(vocabularyURL: localVocabularyURL)
+            let outcome = try kvsSync.sync(localState: currentLocal)
+            if outcome.didChangeLocal || outcome.merged != vocabularySyncState {
+                try VocabularyKVSSync.saveLocalState(outcome.merged, vocabularyURL: localVocabularyURL)
+                vocabularySyncState = outcome.merged
+                vocabulary = outcome.merged.vocabulary
+                if let currentID = selectedResult?.id {
+                    recomputeLearnedSuggestions(for: currentID)
+                }
+            }
+            recordCurrentAccountTokenIfAvailable()
+            iCloudSyncStatusLabel = "Aktiv (iCloud)"
+        } catch VocabularySyncError.payloadTooLarge(let limitKB) {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
+        } catch VocabularySyncError.unsupportedSchemaVersion {
+            iCloudSyncStatusLabel = "Lokal (App-Update für iCloud nötig)"
+        } catch VocabularySyncError.corruptRemoteData {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Daten unlesbar)"
         } catch {
-            vocabularyErrorMessage = "Speicherort konnte nicht gewechselt werden: \(error.localizedDescription)"
+            iCloudSyncStatusLabel = "Lokal (Abgleich ausstehend)"
+        }
+    }
+
+    private func checkAccountMismatchBeforeSync() -> Bool {
+        guard let currentToken = VocabularyKVSSync.currentAccountTokenData() else {
+            return false
+        }
+        if let savedToken = UserDefaults.standard.data(forKey: Self.iCloudAccountTokenKey) {
+            if savedToken != currentToken {
+                iCloudAccountChangedPendingDecision = true
+                iCloudSyncStatusLabel = "iCloud-Konto gewechselt (pausiert)"
+                return true
+            }
+        } else {
+            // Konto-Token sofort beim ersten Kontakt sichern (auch falls der erste Sync offline fehlschlägt).
+            UserDefaults.standard.set(currentToken, forKey: Self.iCloudAccountTokenKey)
+        }
+        return false
+    }
+
+    private func recordCurrentAccountTokenIfAvailable() {
+        if let token = VocabularyKVSSync.currentAccountTokenData() {
+            UserDefaults.standard.set(token, forKey: Self.iCloudAccountTokenKey)
+        }
+    }
+
+    /// Lädt vor jeder lokalen Änderung den aktuellen Plattenstand neu, wendet die Mutation an,
+    /// speichert lokal und führt danach erst nach Pull+Validierung+Merge mit iCloud zusammen (niemals blindes Überschreiben).
+    private func mutateAndSyncVocabulary(_ mutation: (inout VocabularySyncState) -> Void) throws {
+        var nextState = try VocabularyKVSSync.loadLocalState(vocabularyURL: localVocabularyURL)
+        mutation(&nextState)
+        try VocabularyKVSSync.saveLocalState(nextState, vocabularyURL: localVocabularyURL)
+        vocabularySyncState = nextState
+        vocabulary = nextState.vocabulary
+
+        guard isICloudSyncEnabled else {
+            iCloudSyncStatusLabel = "Deaktiviert (nur lokal)"
+            return
+        }
+        guard VocabularyKVSSync.isAvailableInCurrentProcess() else {
+            iCloudSyncStatusLabel = "Lokal (iCloud nicht angemeldet)"
+            return
+        }
+        if checkAccountMismatchBeforeSync() {
+            return
+        }
+        do {
+            let outcome = try kvsSync.sync(localState: nextState)
+            if outcome.didChangeLocal {
+                try VocabularyKVSSync.saveLocalState(outcome.merged, vocabularyURL: localVocabularyURL)
+                vocabularySyncState = outcome.merged
+                vocabulary = outcome.merged.vocabulary
+            }
+            recordCurrentAccountTokenIfAvailable()
+            iCloudSyncStatusLabel = "Aktiv (iCloud)"
+        } catch VocabularySyncError.payloadTooLarge(let limitKB) {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Limit \(limitKB) KB erreicht)"
+        } catch VocabularySyncError.unsupportedSchemaVersion {
+            iCloudSyncStatusLabel = "Lokal (App-Update für iCloud nötig)"
+        } catch VocabularySyncError.corruptRemoteData {
+            iCloudSyncStatusLabel = "Lokal (iCloud-Daten unlesbar)"
+        } catch {
+            iCloudSyncStatusLabel = "Lokal (Abgleich ausstehend)"
         }
     }
 
     func backupAndResetCorruptVocabulary() {
         vocabularyErrorMessage = nil
         do {
-            let targetURL = try VocabularyStore.url(for: vocabularyLocation)
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                let backupURL = targetURL.deletingPathExtension()
-                    .appendingPathExtension("backup-\(Int(Date().timeIntervalSince1970)).json")
-                try FileManager.default.copyItem(at: targetURL, to: backupURL)
-            }
-            let fresh = Vocabulary()
-            try fresh.save(to: targetURL)
-            vocabulary = fresh
+            let suffix = "backup-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))"
+            try VocabularyKVSSync.backupCorruptFiles(vocabularyURL: localVocabularyURL, suffix: suffix)
+            let fresh = VocabularySyncState()
+            try VocabularyKVSSync.saveLocalState(fresh, vocabularyURL: localVocabularyURL)
+            vocabularySyncState = fresh
+            vocabulary = Vocabulary()
             vocabularyLoadError = nil
+            syncVocabularyWithICloud()
         } catch {
             vocabularyErrorMessage = "Sicherung fehlgeschlagen – Wörterbuch bleibt unverändert: \(error.localizedDescription)"
         }
     }
 
+    @discardableResult
     func addVocabularyRule(canonical: String, aliasesRaw: String) -> Bool {
         guard vocabularyLoadError == nil else {
             vocabularyErrorMessage = "Speichern ist wegen eines Ladefehlers gesperrt."
             return false
         }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
 
         let cleanCanonical = canonical.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCanonical.isEmpty else {
@@ -733,20 +1026,37 @@ final class IOSAppState {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        let candidate = VocabularyStore.merge(
-            primary: vocabulary,
-            secondary: Vocabulary(rules: [VocabRule(canonical: cleanCanonical, aliases: aliases)])
-        )
-
         do {
-            let targetURL = try VocabularyStore.url(for: vocabularyLocation)
-            try candidate.save(to: targetURL)
-            vocabulary = candidate
+            try mutateAndSyncVocabulary { state in
+                state.upsertRule(VocabRule(canonical: cleanCanonical, aliases: aliases))
+            }
             deletedRuleForUndo = nil
             return true
         } catch {
             vocabularyErrorMessage = "Wörterbuch konnte nicht gespeichert werden: \(error.localizedDescription)"
             return false
+        }
+    }
+
+    func installStarterPack(_ pack: VocabularyStarterPack) {
+        guard vocabularyLoadError == nil else {
+            vocabularyErrorMessage = "Speichern ist wegen eines Ladefehlers gesperrt."
+            return
+        }
+        vocabularyErrorMessage = nil
+        let beforeCount = vocabulary.rules.count
+
+        do {
+            try mutateAndSyncVocabulary { state in
+                state.mergeIncomingVocabulary(Vocabulary(rules: pack.rules))
+            }
+            deletedRuleForUndo = nil
+            let added = max(0, vocabulary.rules.count - beforeCount)
+            vocabularyStatusMessage = added > 0
+                ? "Starterset „\(pack.title)“ geladen (\(added) neue Begriffe)."
+                : "Starterset „\(pack.title)“ ist bereits vollständig enthalten."
+        } catch {
+            vocabularyErrorMessage = "Starterset konnte nicht gespeichert werden: \(error.localizedDescription)"
         }
     }
 
@@ -756,15 +1066,13 @@ final class IOSAppState {
             return
         }
         vocabularyErrorMessage = nil
+        vocabularyStatusMessage = nil
         guard let removed = vocabulary.rules.first(where: { $0.id == id }) else { return }
 
-        var next = vocabulary
-        next.rules.removeAll { $0.id == id }
-
         do {
-            let targetURL = try VocabularyStore.url(for: vocabularyLocation)
-            try next.save(to: targetURL)
-            vocabulary = next
+            try mutateAndSyncVocabulary { state in
+                state.removeRule(canonical: removed.canonical)
+            }
             deletedRuleForUndo = removed
         } catch {
             vocabularyErrorMessage = "Eintrag konnte nicht entfernt werden: \(error.localizedDescription)"
@@ -775,14 +1083,10 @@ final class IOSAppState {
         guard let rule = deletedRuleForUndo, vocabularyLoadError == nil else { return }
         vocabularyErrorMessage = nil
 
-        let candidate = VocabularyStore.merge(
-            primary: vocabulary,
-            secondary: Vocabulary(rules: [rule])
-        )
         do {
-            let targetURL = try VocabularyStore.url(for: vocabularyLocation)
-            try candidate.save(to: targetURL)
-            vocabulary = candidate
+            try mutateAndSyncVocabulary { state in
+                state.upsertRule(rule)
+            }
             deletedRuleForUndo = nil
         } catch {
             vocabularyErrorMessage = "Wiederherstellen fehlgeschlagen: \(error.localizedDescription)"
@@ -791,11 +1095,11 @@ final class IOSAppState {
 
     func importVocabularyFile(from url: URL) {
         guard vocabularyLoadError == nil else {
-            vocabularyErrorMessage = "Import ist wegen eines Ladefehlers gesperrt."
+            settingsErrorMessage = "Import ist wegen eines Ladefehlers gesperrt."
             return
         }
-        vocabularyErrorMessage = nil
-        statusMessage = nil
+        settingsErrorMessage = nil
+        settingsStatusMessage = nil
 
         Task { [weak self] in
             let loadResult: Result<Vocabulary, Error> = await Task.detached(priority: .userInitiated) {
@@ -832,25 +1136,26 @@ final class IOSAppState {
             guard let self else { return }
             switch loadResult {
             case .failure(let error):
-                self.vocabularyErrorMessage = "Wörterbuch konnte nicht importiert werden: \(error.localizedDescription)"
+                self.settingsErrorMessage = "Wörterbuch konnte nicht importiert werden: \(error.localizedDescription)"
             case .success(let imported):
-                let merged = VocabularyStore.merge(primary: self.vocabulary, secondary: imported)
+                let beforeCount = self.vocabulary.rules.count
                 do {
-                    let targetURL = try VocabularyStore.url(for: self.vocabularyLocation)
-                    try merged.save(to: targetURL)
-                    self.vocabulary = merged
+                    try self.mutateAndSyncVocabulary { state in
+                        state.mergeIncomingVocabulary(imported)
+                    }
                     self.deletedRuleForUndo = nil
+                    let added = max(0, self.vocabulary.rules.count - beforeCount)
+                    self.settingsStatusMessage = "Wörterbuch importiert (\(imported.rules.count) Einträge geprüft, \(added) neu)."
                 } catch {
-                    self.vocabularyErrorMessage = "Importiertes Wörterbuch konnte nicht gespeichert werden: \(error.localizedDescription)"
+                    self.settingsErrorMessage = "Importiertes Wörterbuch konnte nicht gespeichert werden: \(error.localizedDescription)"
                 }
             }
         }
     }
 
-    func exportedVocabularyJSONString() -> String? {
+    func exportedVocabularyJSONData() -> Data? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(vocabulary) else { return nil }
-        return String(data: data, encoding: .utf8)
+        return try? encoder.encode(vocabulary)
     }
 }

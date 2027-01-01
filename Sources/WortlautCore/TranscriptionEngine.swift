@@ -121,6 +121,32 @@ public struct TranscriptionResult: Identifiable, Equatable, Sendable {
         self.durationMs = durationMs
         self.createdAt = createdAt
     }
+
+    /// Formatiert für eigene Mikrofon-Aufnahmen eine ruhige, lesbare Zeitangabe statt eines technischen Dateinamens.
+    public static func recordingDisplayTitle(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        let timeFormatter = DateFormatter()
+        timeFormatter.calendar = calendar
+        timeFormatter.locale = Locale(identifier: "de_DE")
+        timeFormatter.dateFormat = "HH:mm"
+        let time = timeFormatter.string(from: date)
+
+        if calendar.isDate(date, inSameDayAs: now) {
+            return "Heute, \(time)"
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return "Gestern, \(time)"
+        }
+        let dateFormatter = DateFormatter()
+        dateFormatter.calendar = calendar
+        dateFormatter.locale = Locale(identifier: "de_DE")
+        dateFormatter.dateFormat = "dd.MM.yyyy"
+        return "\(dateFormatter.string(from: date)), \(time)"
+    }
 }
 
 public enum TranscriptionError: LocalizedError, Sendable {

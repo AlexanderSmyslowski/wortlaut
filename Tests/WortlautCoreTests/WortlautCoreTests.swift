@@ -279,8 +279,19 @@ func keyboardBridgeRoundtripAndDeepLinks() throws {
     try bridge.markInserted(id: first.id)
     #expect(try bridge.loadLatestResult()?.isUninserted == true)
 
+    // Korrekte ID ersetzt koordiniert; veraltete ID darf neueres Diktat NICHT ersetzen
+    let updated = KeyboardDictationResult(text: "Bearbeitetes Diktat für T3 Code.", languageCode: "de")
+    let replacedStale = try bridge.replaceResult(updated, ifMatching: first.id)
+    #expect(!replacedStale)
+    #expect(try bridge.loadLatestResult()?.id == newer.id)
+
+    let replacedCurrent = try bridge.replaceResult(updated, ifMatching: newer.id)
+    #expect(replacedCurrent)
+    #expect(try bridge.loadLatestResult()?.id == updated.id)
+    #expect(try bridge.loadLatestResult()?.text == "Bearbeitetes Diktat für T3 Code.")
+
     // Korrekte ID entfernt das aktuelle Diktat sauber
-    let removedCurrent = try bridge.clearLatestResult(ifMatching: newer.id)
+    let removedCurrent = try bridge.clearLatestResult(ifMatching: updated.id)
     #expect(removedCurrent)
     #expect(try bridge.loadLatestResult() == nil)
 
@@ -313,6 +324,276 @@ func keyboardBridgeRoundtripAndDeepLinks() throws {
     #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate/extra?lang=de")!) == nil)
     #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate?lang=de&foo=bar")!) == nil)
     #expect(KeyboardDeepLink.parseDictateRequest(from: URL(string: "wortlaut://dictate?lang=de&lang=en")!) == nil)
+}
+
+final class InMemoryKVSyncBackend: KeyValueSyncBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+    var shouldFailSynchronize: Bool = false
+
+    func readData(forKey key: String) -> Data? {
+        lock.withLock { storage[key] }
+    }
+
+    func writeData(_ data: Data, forKey key: String) {
+        lock.withLock { storage[key] = data }
+    }
+
+    func synchronize() -> Bool {
+        lock.withLock { !shouldFailSynchronize }
+    }
+}
+
+@Test("VocabularySyncState führt Regeln kommutativ zusammen, vereinigt Aliase und verhindert Rückkehr alter Aliase nach Löschung")
+func vocabularySyncStateMergeAndTombstones() {
+    let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+    let t1 = t0.addingTimeInterval(60)
+    let t2 = t0.addingTimeInterval(120)
+    let oldTombstone = t0.addingTimeInterval(-200 * 86_400)
+
+    var deviceA = VocabularySyncState()
+    deviceA.upsertRule(VocabRule(canonical: "GitHub", aliases: ["Gitap"]), at: t0)
+    deviceA.upsertRule(VocabRule(canonical: "iCloud", aliases: ["Ei Cloud"]), at: t0)
+    deviceA.upsertRule(VocabRule(canonical: "AltBegriff", aliases: ["AlterAlias"]), at: t0)
+    deviceA.removeRule(canonical: "Uralt", at: oldTombstone)
+
+    var deviceB = VocabularySyncState()
+    // Gleichzeitige Ergänzung eines weiteren Aliases für GitHub auf Gerät B
+    deviceB.upsertRule(VocabRule(canonical: "GitHub", aliases: ["Git App"]), at: t0)
+    // Gerät B löscht AltBegriff später
+    deviceB.removeRule(canonical: "AltBegriff", at: t1)
+    // Gerät B ergänzt eine neue Regel
+    deviceB.upsertRule(VocabRule(canonical: "TestFlight", aliases: ["Testfleit"]), at: t1)
+
+    let ab = VocabularySyncState.merge(local: deviceA, remote: deviceB, now: t2)
+    let ba = VocabularySyncState.merge(local: deviceB, remote: deviceA, now: t2)
+    #expect(ab == ba)
+
+    let vocab = ab.vocabulary
+    let gh = vocab.rules.first { $0.canonical == "GitHub" }
+    #expect(gh?.aliases == ["Git App", "Gitap"])
+    #expect(vocab.rules.contains { $0.canonical == "iCloud" })
+    #expect(vocab.rules.contains { $0.canonical == "TestFlight" })
+    #expect(!vocab.rules.contains { $0.canonical == "AltBegriff" })
+    #expect(ab.tombstones["altbegriff"] == t1)
+    // Dauerhafter Tombstone bleibt auch nach 200 Tagen erhalten
+    #expect(ab.tombstones["uralt"] == oldTombstone)
+
+    // Späteres Wiederanlegen auf B mit neuem Alias darf beim Merge mit A NICHT den alten Alias zurückholen!
+    var revivedOnB = deviceB
+    revivedOnB.upsertRule(VocabRule(canonical: "AltBegriff", aliases: ["NeuerAlias"]), at: t2)
+    let afterReviveAB = VocabularySyncState.merge(local: deviceA, remote: revivedOnB, now: t2)
+    let afterReviveBA = VocabularySyncState.merge(local: revivedOnB, remote: deviceA, now: t2)
+    #expect(afterReviveAB == afterReviveBA)
+    let revivedRule = afterReviveAB.vocabulary.rules.first { $0.canonical == "AltBegriff" }
+    #expect(revivedRule?.aliases == ["NeuerAlias"])
+    #expect(afterReviveAB.tombstones["altbegriff"] == t1)
+}
+
+@Test("VocabularyKVSSync synchronisiert zwei Geräte, lehnt Übergröße/defekte Daten/Symlinks/Sync-Fehler ab und übernimmt externe Änderungen")
+func vocabularyKVSSyncRoundtripAndGuards() throws {
+    let backend = InMemoryKVSyncBackend()
+    let sync = VocabularyKVSSync(backend: backend)
+    let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+
+    var iphone = VocabularySyncState()
+    iphone.upsertRule(VocabRule(canonical: "GitHub", aliases: ["Gitap"]), at: t0)
+    let firstPush = try sync.sync(localState: iphone, now: t0)
+    #expect(firstPush.didPushRemote)
+    #expect(!firstPush.didChangeLocal)
+
+    var mac = VocabularySyncState()
+    mac.upsertRule(VocabRule(canonical: "PDF", aliases: ["Pe De Ef"]), at: t0.addingTimeInterval(10))
+    let macSync = try sync.sync(localState: mac, now: t0.addingTimeInterval(20))
+    #expect(macSync.didChangeLocal)
+    #expect(macSync.didPushRemote)
+    #expect(macSync.merged.vocabulary.rules.count == 2)
+
+    let iphonePull = try sync.sync(localState: iphone, now: t0.addingTimeInterval(30))
+    #expect(iphonePull.didChangeLocal)
+    #expect(!iphonePull.didPushRemote)
+    #expect(iphonePull.merged.vocabulary.rules.count == 2)
+
+    // Fehlgeschlagene Synchronisation wird als Fehler gemeldet
+    backend.shouldFailSynchronize = true
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.pullRemoteState()
+    }
+    backend.shouldFailSynchronize = false
+
+    // Leere KVS-Daten (0 Bytes) gelten als korrupt und werden NICHT ungeprüft überschrieben
+    backend.writeData(Data(), forKey: VocabularyKVSSync.storageKey)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.sync(localState: iphonePull.merged, now: t0.addingTimeInterval(35))
+    }
+    #expect(backend.readData(forKey: VocabularyKVSSync.storageKey) == Data())
+
+    // Wiederanlage mit 0,1 ms Abstand nach Löschung überlebt ISO8601-Roundtrip (10-ms-Mindestabstand!)
+    let sameSecondBackend = InMemoryKVSyncBackend()
+    let sameSecondSync = VocabularyKVSSync(backend: sameSecondBackend)
+    var fastState = VocabularySyncState()
+    fastState.upsertRule(VocabRule(canonical: "FastTerm", aliases: ["Old"]), at: t0)
+    fastState.removeRule(canonical: "FastTerm", at: t0.addingTimeInterval(0.0001))
+    fastState.upsertRule(VocabRule(canonical: "FastTerm", aliases: ["New"]), at: t0.addingTimeInterval(0.0002))
+    _ = try sameSecondSync.sync(localState: fastState, now: t0.addingTimeInterval(0.0003))
+    let pulledFast = try #require(try sameSecondSync.pullRemoteState())
+    let mergedFast = VocabularySyncState.merge(local: fastState, remote: pulledFast, now: t0.addingTimeInterval(1))
+    #expect(mergedFast.vocabulary.rules.first { $0.canonical == "FastTerm" }?.aliases == ["New"])
+
+    // Defekte Remote-Daten werfen Fehler, ohne lokalen Stand anzufassen oder Cloud zu überschreiben
+    let corruptPayload = Data("not-json".utf8)
+    backend.writeData(corruptPayload, forKey: VocabularyKVSSync.storageKey)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.sync(localState: iphonePull.merged, now: t0.addingTimeInterval(40))
+    }
+    #expect(backend.readData(forKey: VocabularyKVSSync.storageKey) == corruptPayload)
+
+    // Neuere Schema-Version wird abgelehnt
+    backend.writeData(
+        Data("{\"schemaVersion\":99,\"entries\":{},\"tombstones\":{}}".utf8),
+        forKey: VocabularyKVSSync.storageKey
+    )
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.pullRemoteState()
+    }
+
+    // Übergröße (> 512 KB) wird beim Lesen abgelehnt
+    backend.writeData(Data(repeating: 0x20, count: VocabularyKVSSync.maxPayloadBytes + 16), forKey: VocabularyKVSSync.storageKey)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try sync.pullRemoteState()
+    }
+
+    // Lokaler Sidecar-Roundtrip + externe Bearbeitung & Löschung in vocabulary.json
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("wortlaut-sync-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let vocabURL = tmpDir.appendingPathComponent("vocabulary.json")
+    try VocabularyKVSSync.saveLocalState(iphonePull.merged, vocabularyURL: vocabURL)
+    let sidecarURL = VocabularyKVSSync.syncSidecarURL(for: vocabURL)
+
+    // Externe Bearbeitung innerhalb derselben Sekunde: Alias bei GitHub entfernen+ersetzen und PDF löschen (OHNE mtime-Hack!)
+    var editedVocab = try Vocabulary.load(from: vocabURL)
+    editedVocab.rules = editedVocab.rules.compactMap { rule in
+        if rule.canonical == "PDF" { return nil }
+        if rule.canonical == "GitHub" {
+            return VocabRule(id: rule.id, canonical: rule.canonical, aliases: ["Githab"])
+        }
+        return rule
+    }
+    try editedVocab.save(to: vocabURL)
+
+    let reloaded = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabURL, now: t0.addingTimeInterval(60))
+    let ghAliases = reloaded.vocabulary.rules.first { $0.canonical == "GitHub" }?.aliases ?? []
+    #expect(ghAliases == ["Githab"])
+    #expect(!reloaded.vocabulary.rules.contains { $0.canonical == "PDF" })
+    #expect(reloaded.tombstones["pdf"] != nil)
+    // Merge mit altem Remote-Stand darf den extern entfernten Alias "Gitap" NICHT zurückbringen!
+    let mergedAfterAliasRemoval = VocabularySyncState.merge(local: reloaded, remote: iphonePull.merged, now: t0.addingTimeInterval(65))
+    #expect(mergedAfterAliasRemoval.vocabulary.rules.first { $0.canonical == "GitHub" }?.aliases == ["Githab"])
+
+    // Fehlt vocabulary.json vorübergehend bei vorhandenem Sidecar, bleiben alle Einträge ohne Massentombstones erhalten
+    try VocabularyKVSSync.saveLocalState(iphonePull.merged, vocabularyURL: vocabURL)
+    try FileManager.default.removeItem(at: vocabURL)
+    let preservedState = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabURL, now: t0.addingTimeInterval(70))
+    #expect(preservedState.vocabulary.rules.count == 2)
+    #expect(preservedState.tombstones.isEmpty)
+    try VocabularyKVSSync.saveLocalState(iphonePull.merged, vocabularyURL: vocabURL)
+
+    // Gemeinsame Sicherung legt Backups für beide Dateien an
+    try VocabularyKVSSync.backupCorruptFiles(vocabularyURL: vocabURL, suffix: "test-backup")
+    #expect(FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("vocabulary.test-backup.json").path))
+    #expect(FileManager.default.fileExists(atPath: tmpDir.appendingPathComponent("vocabulary-sync-state.test-backup.json").path))
+
+    // Korrupter Sidecar muss werfen (darf Tombstones niemals still verlieren)
+    try Data("{broken".utf8).write(to: sidecarURL)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabURL)
+    }
+
+    // Symlink als Sidecar muss über O_NOFOLLOW strikt werfen
+    let dummySecret = tmpDir.appendingPathComponent("secret.json")
+    try Data("{\"schemaVersion\":1,\"entries\":{},\"tombstones\":{}}".utf8).write(to: dummySecret)
+    try FileManager.default.removeItem(at: sidecarURL)
+    try FileManager.default.createSymbolicLink(at: sidecarURL, withDestinationURL: dummySecret)
+    #expect(throws: VocabularySyncError.self) {
+        _ = try VocabularyKVSSync.loadLocalState(vocabularyURL: vocabURL)
+    }
+}
+
+@Test("CorrectionLearner schlägt gezielte Wortkorrekturen vor und bleibt bei Umformulierungen/Funktionswörtern still")
+func correctionLearnerHeuristics() {
+    // 1. Typische Hörfehler: einzelnes Wort und Mehrwort-Ausdruck
+    let single = CorrectionLearner.suggestRules(
+        original: "Bitte prüfe den PR auf Gitap heute noch.",
+        edited: "Bitte prüfe den PR auf GitHub heute noch."
+    )
+    #expect(single == [LearnedRuleSuggestion(alias: "Gitap", canonical: "GitHub")])
+
+    let multi = CorrectionLearner.suggestRules(
+        original: "Ich habe die Datei in Wort laut gespeichert.",
+        edited: "Ich habe die Datei in Wortlaut gespeichert."
+    )
+    #expect(multi == [LearnedRuleSuggestion(alias: "Wort laut", canonical: "Wortlaut")])
+
+    // 2. Binnenmajuskel/Kürzel vorschlagen, Satzanfangs-Großschreibung ignorieren
+    let specialCase = CorrectionLearner.suggestRules(
+        original: "Schick mir das als pdf über github.",
+        edited: "Schick mir das als PDF über GitHub."
+    )
+    #expect(specialCase == [
+        LearnedRuleSuggestion(alias: "pdf", canonical: "PDF"),
+        LearnedRuleSuggestion(alias: "github", canonical: "GitHub"),
+    ])
+
+    let plainCase = CorrectionLearner.suggestRules(
+        original: "hallo Welt",
+        edited: "Hallo Welt"
+    )
+    #expect(plainCase.isEmpty)
+
+    // 3. Funktionswörter (Grammatik-Korrektur) niemals als globale Regel vorschlagen
+    let grammarFix = CorrectionLearner.suggestRules(
+        original: "Ich fahre mit der Bahn.",
+        edited: "Ich fahre ohne die Bahn."
+    )
+    #expect(grammarFix.isEmpty)
+
+    // 4. Größere Satz-Umformulierung bleibt komplett still
+    let rewrite = CorrectionLearner.suggestRules(
+        original: "Morgen treffen wir uns früh im Büro zur kurzen Abstimmung.",
+        edited: "Am Freitag sprechen wir telefonisch über den neuen Zeitplan."
+    )
+    #expect(rewrite.isEmpty)
+
+    // 5. Bereits bekannte Regel wird übersprungen
+    let existing = Vocabulary(rules: [VocabRule(canonical: "GitHub", aliases: ["Gitap"])])
+    let alreadyCovered = CorrectionLearner.suggestRules(
+        original: "Push auf Gitap.",
+        edited: "Push auf GitHub.",
+        existing: existing
+    )
+    #expect(alreadyCovered.isEmpty)
+}
+
+@Test("VocabularyStarterPack ist neutral und korrekt aufgebaut; Recording-Titel formatiert ruhig")
+func starterPackAndRecordingTitle() {
+    let pack = VocabularyStarterPack.techAndOffice
+    #expect(pack.rules.count == 16)
+    let vocab = Vocabulary(rules: pack.rules)
+    #expect(vocab.apply(to: "Bitte die Email über Gitap im W Lan senden.") == "Bitte die E-Mail über GitHub im WLAN senden.")
+
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Europe/Berlin")!
+    let now = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 17, minute: 30))!
+    let today = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 17, minute: 13))!
+    let yesterday = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 9, minute: 5))!
+    let older = cal.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 14, minute: 45))!
+
+    #expect(TranscriptionResult.recordingDisplayTitle(for: today, now: now, calendar: cal) == "Heute, 17:13")
+    #expect(TranscriptionResult.recordingDisplayTitle(for: yesterday, now: now, calendar: cal) == "Gestern, 09:05")
+    #expect(TranscriptionResult.recordingDisplayTitle(for: older, now: now, calendar: cal) == "20.12.2026, 14:45")
 }
 
 #if os(macOS)

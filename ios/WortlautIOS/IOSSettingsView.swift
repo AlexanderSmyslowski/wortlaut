@@ -1,9 +1,22 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WortlautCore
+
+private struct VocabularyJSONExport: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { item in
+            item.data
+        }
+        .suggestedFileName("vocabulary.json")
+    }
+}
 
 struct IOSSettingsView: View {
     @Bindable var appState: IOSAppState
+    @State private var showJSONImporter = false
 
     var body: some View {
         NavigationStack {
@@ -57,9 +70,70 @@ struct IOSSettingsView: View {
                 } header: {
                     Text("Teilen aus anderen Apps")
                 }
+
+                Section {
+                    Toggle(
+                        "iCloud-Wörterbuch abgleichen",
+                        isOn: Binding(
+                            get: { appState.isICloudSyncEnabled },
+                            set: { appState.setICloudSyncEnabled($0) }
+                        )
+                    )
+                    .frame(minHeight: 44)
+
+                    LabeledContent("Status", value: appState.iCloudSyncStatusLabel)
+                        .frame(minHeight: 44)
+
+                    if let status = appState.settingsStatusMessage {
+                        Text(status)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let err = appState.settingsErrorMessage {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+
+                    Button {
+                        showJSONImporter = true
+                    } label: {
+                        Label("Wörterbuch importieren (JSON)", systemImage: "square.and.arrow.down")
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(appState.vocabularyLoadError != nil)
+
+                    if let jsonData = appState.exportedVocabularyJSONData(), !appState.vocabulary.rules.isEmpty {
+                        ShareLink(
+                            item: VocabularyJSONExport(data: jsonData),
+                            preview: SharePreview("vocabulary.json", image: Image(systemName: "doc.text"))
+                        ) {
+                            Label("Wörterbuch sichern (JSON)", systemImage: "square.and.arrow.up")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                } header: {
+                    Text("Sichern & Wiederherstellen")
+                } footer: {
+                    Text("Für eigene Backups oder die Übernahme einer Datei können Sie hier jederzeit eine vocabulary.json importieren oder exportieren.")
+                }
             }
             .navigationTitle("Einstellungen")
             .navigationBarTitleDisplayMode(.inline)
+            .fileImporter(
+                isPresented: $showJSONImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let first = urls.first {
+                        appState.importVocabularyFile(from: first)
+                    }
+                case .failure(let error):
+                    appState.settingsErrorMessage = error.localizedDescription
+                }
+            }
         }
     }
 }

@@ -166,6 +166,36 @@ public struct KeyboardBridge: Sendable {
         }
     }
 
+    /// Ersetzt das hinterlegte Diktat in einer einzigen koordinierten Schreibtransaktion,
+    /// sofern die aktuelle Bridge-ID noch mit `expectedID` übereinstimmt.
+    @discardableResult
+    public func replaceResult(_ result: KeyboardDictationResult, ifMatching expectedID: UUID) throws -> Bool {
+        let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw KeyboardBridgeError.emptyText
+        }
+        let normalized = KeyboardDictationResult(
+            id: result.id,
+            text: trimmed,
+            languageCode: result.languageCode,
+            createdAt: result.createdAt,
+            insertedAt: result.insertedAt
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(normalized)
+        guard data.count <= Self.maxPayloadBytes else {
+            throw KeyboardBridgeError.payloadTooLarge(limitKB: Self.maxPayloadBytes / 1024)
+        }
+        return try coordinateWrite(at: resultFileURL) { url in
+            guard let latest = try readResultLocked(at: url), latest.id == expectedID else {
+                return false
+            }
+            try data.write(to: url, options: .atomic)
+            return true
+        }
+    }
+
     /// Entfernt das hinterlegte Diktat nur dann, wenn die ID noch mit dem angezeigten Stand übereinstimmt.
     @discardableResult
     public func clearLatestResult(ifMatching id: UUID) throws -> Bool {
