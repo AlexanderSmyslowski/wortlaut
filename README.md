@@ -16,8 +16,9 @@ Quelloffene Diktier- und Transkriptions-App für Apple-Geräte: die eingebauten 
 ## Ausbaustufen
 
 1. **Stufe 1 (umgesetzt):** `WortlautCore` + `WortlautMac` auf Apple Silicon mit [`whisper.blood`](https://github.com/Heman10x-NGU/whisper.blood) (Multilingual / Deutsch, null Netzwerkzugriff), Wörterbuch, lokalem `/v1/audio/transcriptions`-Endpunkt und iCloud-Eingangsordner.
-2. **Stufe 2 (umgesetzt):** Native **iOS-App** (`WortlautIOS`) + **Share Extension** (`WortlautShareExtension`) mit strikt lokaler Apple-On-Device-Spracherkennung, App-Group-Übergabe und Build-Skript (`scripts/build-tinyasr-xcframework.sh`) für die optionale [TinyASR](https://github.com/dkaraush/tinyasr)-Engine (~35 MB, 75 Sprachen, Apache 2.0).
-3. **Stufe 3 (umgesetzt):** Eigenständige Einbindung von `WortlautCore` als Swift-Package (`WortlautTranscriber`, `AudioRecorder`, `Vocabulary`, `AppleSpeechEngine`, `WhisperBloodEngine`) für fremde iOS- und macOS-Apps – siehe [docs/SDK.md](docs/SDK.md) und [CHANGELOG.md](CHANGELOG.md).
+2. **Stufe 2 (umgesetzt):** Native **iOS-App** (`WortlautIOS`) + **Share Extension** (`WortlautShareExtension`) + **Tastatur-Erweiterung** (`WortlautKeyboardExtension`) mit strikt lokaler Apple-On-Device-Spracherkennung, App-Group-Übergabe und Build-Skript (`scripts/build-tinyasr-xcframework.sh`) für die optionale [TinyASR](https://github.com/dkaraush/tinyasr)-Engine (~35 MB, 75 Sprachen, Apache 2.0).
+3. **Stufe 3 (umgesetzt):** Eigenständige Einbindung von `WortlautCore` als Swift-Package (`WortlautTranscriber`, `AudioRecorder`, `Vocabulary`, `AppleSpeechEngine`, `WhisperBloodEngine`, `TranscribeBloodEngine`) für fremde iOS- und macOS-Apps – siehe [docs/SDK.md](docs/SDK.md), [SKILL.md](SKILL.md) und [CHANGELOG.md](CHANGELOG.md).
+4. **Stufe 4 (geplant):** **Persönliches Stimm-Finetuning** – 15 kurze Beispielsätze einsprechen, Trainingspaket (16-kHz-WAV + Wörterbuch-Text) für ein eigenes ~35-MB-TinyASR-Modell erzeugen und danach lokal auf iPhone und Mac laden.
 
 ## Voraussetzungen
 
