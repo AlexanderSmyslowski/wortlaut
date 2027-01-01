@@ -178,11 +178,15 @@ public struct TranscriptHistorySyncState: Codable, Equatable, Sendable {
 
             switch (localEntry, remoteEntry) {
             case (let a?, let b?):
-                if isPreferred(a, over: b) {
-                    mergedEntries[id] = a
-                } else {
-                    mergedEntries[id] = b
+                var winner = isPreferred(a, over: b) ? a : b
+                let loser = isPreferred(a, over: b) ? b : a
+                // Lokale Abschnittsstruktur bei kompaktem Cloud-Sync bewahren (kommutativ: falls nur eine Seite sie trägt).
+                if winner.result.isMeetingProtocol,
+                   winner.result.meetingProtocol == nil,
+                   let preservedProtocol = loser.result.meetingProtocol {
+                    winner.result.meetingProtocol = preservedProtocol
                 }
+                mergedEntries[id] = winner
             case (let a?, nil):
                 mergedEntries[id] = a
             case (nil, let b?):
@@ -200,10 +204,40 @@ public struct TranscriptHistorySyncState: Codable, Equatable, Sendable {
         )
     }
 
+    /// Strikte totale Ordnung (antisymmetrisch & kommutativ) für konfliktfreie Merges bei Gleichstand.
     private static func isPreferred(_ a: SyncedTranscriptEntry, over b: SyncedTranscriptEntry) -> Bool {
         if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-        if a.result.text != b.result.text { return a.result.text.count > b.result.text.count || (a.result.text.count == b.result.text.count && a.result.text < b.result.text) }
-        return a.result.sourceName <= b.result.sourceName
+        if a.result.text != b.result.text {
+            if a.result.text.count != b.result.text.count { return a.result.text.count > b.result.text.count }
+            return a.result.text < b.result.text
+        }
+        if a.result.isMeetingProtocol != b.result.isMeetingProtocol {
+            return a.result.isMeetingProtocol
+        }
+        if (a.result.meetingProtocol != nil) != (b.result.meetingProtocol != nil) {
+            return a.result.meetingProtocol != nil
+        }
+        if a.result.sourceName != b.result.sourceName {
+            return a.result.sourceName < b.result.sourceName
+        }
+        if a.result.detectedLanguage != b.result.detectedLanguage {
+            return a.result.detectedLanguage < b.result.detectedLanguage
+        }
+        if a.result.durationMs != b.result.durationMs {
+            return a.result.durationMs > b.result.durationMs
+        }
+        if let pa = a.result.meetingProtocol, let pb = b.result.meetingProtocol, pa != pb {
+            if pa.sections.count != pb.sections.count { return pa.sections.count > pb.sections.count }
+            let mdA = pa.renderMarkdown()
+            let mdB = pb.renderMarkdown()
+            if mdA != mdB { return mdA < mdB }
+            if pa.consentConfirmed != pb.consentConfirmed { return pa.consentConfirmed }
+            let idsA = pa.sections.map(\.id.uuidString).joined(separator: ",")
+            let idsB = pb.sections.map(\.id.uuidString).joined(separator: ",")
+            if idsA != idsB { return idsA < idsB }
+            return pa.recordedAt > pb.recordedAt
+        }
+        return false
     }
 }
 
@@ -323,8 +357,13 @@ public struct TranscriptHistoryKVSSync: Sendable {
 
         var selected: [UUID: SyncedTranscriptEntry] = [:]
         for entry in eligibleEntries {
+            // Für das kompakte 56-KB-KVS-Budget nur das gerenderte Markdown im Textfeld übertragen,
+            // nicht das doppelte Struktur-Objekt (bleibt lokal vollständig erhalten).
+            var compactEntry = entry
+            compactEntry.result.meetingProtocol = nil
+
             var candidateEntries = selected
-            candidateEntries[entry.result.id] = entry
+            candidateEntries[compactEntry.result.id] = compactEntry
             let candidateState = TranscriptHistorySyncState(
                 entries: candidateEntries,
                 tombstones: cloudTombstones,

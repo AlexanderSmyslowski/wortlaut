@@ -82,7 +82,11 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         }
     }
 
-    public func transcribe(_ request: TranscriptionRequest, vocabulary: Vocabulary) async throws -> TranscriptionResult {
+    /// Transkribiert offline und liefert zusätzlich die zeitgestempelten Wortsegmente (für Pausen-Absatztrennung im Besprechungs-Modus).
+    public func transcribeWithSegments(
+        _ request: TranscriptionRequest,
+        vocabulary: Vocabulary
+    ) async throws -> (text: String, segments: [TimedSegment], detectedLanguage: String, durationMs: Int) {
         guard !request.translateToEnglish else {
             throw TranscriptionError.unsupportedTranslation
         }
@@ -152,15 +156,19 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
 
             let detected = targetLocale.language.languageCode?.identifier ?? request.language.rawValue
             let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
-
-            return TranscriptionResult(
-                sourceName: request.audioURL.lastPathComponent,
-                text: formatted,
-                format: request.format,
-                detectedLanguage: detected,
-                durationMs: elapsedMs
-            )
+            return (formatted, segments, detected, elapsedMs)
         }
+    }
+
+    public func transcribe(_ request: TranscriptionRequest, vocabulary: Vocabulary) async throws -> TranscriptionResult {
+        let output = try await transcribeWithSegments(request, vocabulary: vocabulary)
+        return TranscriptionResult(
+            sourceName: request.audioURL.lastPathComponent,
+            text: output.text,
+            format: request.format,
+            detectedLanguage: output.detectedLanguage,
+            durationMs: output.durationMs
+        )
     }
 
     private func recognizeOffline(

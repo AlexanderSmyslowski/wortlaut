@@ -15,6 +15,7 @@ final class IOSAppState {
     private static let formatKey = "wortlaut.ios.format"
     private static let autoCopyAfterDictationKey = "wortlaut.ios.autoCopyAfterDictation"
     private static let autoCopyAfterEditKey = "wortlaut.ios.autoCopyAfterEdit"
+    private static let keepScreenAwakeMeetingKey = "wortlaut.ios.keepScreenAwakeMeeting"
     private static let iCloudSyncEnabledKey = "wortlaut.ios.icloudSyncEnabled"
     private static let historyICloudSyncEnabledKey = "wortlaut.ios.historyICloudSyncEnabled"
     private static let vocabAccountTokenKey = "wortlaut.ios.vocabAccountToken"
@@ -63,6 +64,23 @@ final class IOSAppState {
     var isAutoCopyAfterEditEnabled: Bool {
         didSet { UserDefaults.standard.set(isAutoCopyAfterEditEnabled, forKey: Self.autoCopyAfterEditKey) }
     }
+    var keepScreenAwakeDuringMeeting: Bool {
+        didSet {
+            UserDefaults.standard.set(keepScreenAwakeDuringMeeting, forKey: Self.keepScreenAwakeMeetingKey)
+            syncIdleTimerState()
+        }
+    }
+
+    var recordingMode: RecordingMode = .quickDictation
+    /// Wird vor jeder neuen Besprechung bewusst bestätigt und danach wieder zurückgesetzt (DSGVO / § 201 StGB).
+    var meetingConsentConfirmed: Bool = false
+    var meetingPhase: MeetingRecorderPhase = .idle
+    var meetingElapsedSeconds: Int = 0
+    var meetingMarkers: [MeetingMarker] = []
+    var meetingChunkCount: Int = 0
+    var meetingProgressCurrent: Int = 0
+    var meetingProgressTotal: Int = 0
+    var failedMeetingSessions: [CompletedMeetingSession] = []
 
     var vocabulary: Vocabulary = Vocabulary()
     var vocabularyLoadError: String?
@@ -104,6 +122,7 @@ final class IOSAppState {
 
     private let engine = AppleSpeechEngine()
     private let recorder = AudioRecorder()
+    private let meetingRecorder = SegmentedAudioRecorder()
     private let kvsSync = VocabularyKVSSync()
     private let historyStore = TranscriptHistoryStore()
     private let historySync = TranscriptHistoryKVSSync()
@@ -113,11 +132,15 @@ final class IOSAppState {
 
     private var recordingTimerTask: Task<Void, Never>?
     private var recordingStartTask: Task<Void, Never>?
+    private var meetingTimerTask: Task<Void, Never>?
+    private var meetingActionTask: Task<Void, Never>?
+    private var meetingOperationID: UInt64 = 0
     private var interruptionObserverTask: Task<Void, Never>?
     private var recordingOperationID: UInt64 = 0
     private var pendingIntentDictationRequestedAt: Date?
 
     private var jobQueue: [PendingJob] = []
+    private var meetingQueue: [CompletedMeetingSession] = []
     private var activeTranscriptionTask: Task<Void, Never>?
     private var drainingTask: Task<Void, Never>?
     private var activeJobGeneration: UInt64 = 0
@@ -135,7 +158,11 @@ final class IOSAppState {
     }
 
     var isRecordingBusy: Bool {
-        isStartingRecording || isRecording
+        isStartingRecording || isRecording || meetingPhase != .idle
+    }
+
+    private func syncIdleTimerState() {
+        UIApplication.shared.isIdleTimerDisabled = (keepScreenAwakeDuringMeeting && meetingPhase == .recording)
     }
 
     var microphonePermissionLabel: String {
@@ -182,6 +209,12 @@ final class IOSAppState {
             self.isAutoCopyAfterEditEnabled = UserDefaults.standard.bool(forKey: Self.autoCopyAfterEditKey)
         } else {
             self.isAutoCopyAfterEditEnabled = true
+        }
+
+        if UserDefaults.standard.object(forKey: Self.keepScreenAwakeMeetingKey) != nil {
+            self.keepScreenAwakeDuringMeeting = UserDefaults.standard.bool(forKey: Self.keepScreenAwakeMeetingKey)
+        } else {
+            self.keepScreenAwakeDuringMeeting = true
         }
 
         if UserDefaults.standard.object(forKey: Self.iCloudSyncEnabledKey) != nil {
@@ -364,10 +397,11 @@ final class IOSAppState {
         }
     }
 
-    /// Startet ein lokales Diktat nach expliziter Nutzeraktion über die iPhone-Aktionstaste, Kontrollzentrum, Kurzbefehle oder Siri.
+    /// Startet ein lokales Kurzdiktat nach expliziter Nutzeraktion über die iPhone-Aktionstaste, Kontrollzentrum, Kurzbefehle oder Siri.
     func startDictationFromIntent() {
         selectedTab = 0
         guard !isRecordingBusy else { return }
+        recordingMode = .quickDictation
         if UIApplication.shared.applicationState == .active {
             pendingIntentDictationRequestedAt = nil
             startRecording(preserveStatus: false)
@@ -382,6 +416,7 @@ final class IOSAppState {
             pendingIntentDictationRequestedAt = nil
             if Date().timeIntervalSince(requestedAt) <= Self.intentStartMaxAgeSeconds, !isRecordingBusy {
                 selectedTab = 0
+                recordingMode = .quickDictation
                 startRecording(preserveStatus: false)
             }
         }
@@ -394,7 +429,8 @@ final class IOSAppState {
         pendingIntentDictationRequestedAt = nil
         editedTextPendingAutoCopyByResultID.removeAll()
         flushPendingHistorySave()
-        handleRecordingInterrupted()
+        handleRecordingInterrupted(reason: "Die Aufnahme wurde beim App-Wechsel gesichert und pausiert.")
+        syncIdleTimerState()
     }
 
     // MARK: - Lokaler Verlauf & optionaler iCloud-KVS-Abgleich
@@ -496,18 +532,21 @@ final class IOSAppState {
         }
     }
 
-    private func persistHistoryNow() {
+    @discardableResult
+    private func persistHistoryNow() -> Set<UUID> {
         historySaveTask?.cancel()
         historySaveTask = nil
         hasPendingHistorySave = false
-        guard historyLoadError == nil else { return }
+        guard historyLoadError == nil else { return [] }
+        let savedIDs: Set<UUID>
         do {
-            try historyStore.saveState(historySyncState)
+            savedIDs = try historyStore.saveState(historySyncState)
         } catch {
             errorMessage = "Verlauf konnte nicht lokal gespeichert werden: \(error.localizedDescription)"
-            return
+            return []
         }
         syncHistoryWithICloud()
+        return savedIDs
     }
 
     private func scheduleHistorySave() {
@@ -548,7 +587,33 @@ final class IOSAppState {
         persistHistoryNow()
     }
 
-    private func handleRecordingInterrupted() {
+    private func handleRecordingInterrupted(reason: String = "Die Aufnahme wurde bei einer Audio-Unterbrechung (z. B. Anruf oder Wecker) gesichert und pausiert.") {
+        switch meetingPhase {
+        case .recording, .resuming:
+            meetingOperationID &+= 1
+            meetingActionTask?.cancel()
+            meetingActionTask = nil
+            stopMeetingTimer()
+            _ = meetingRecorder.pauseForInterruption(reason: reason)
+            syncMeetingStateFromRecorder()
+            syncIdleTimerState()
+            statusMessage = reason
+            return
+        case .starting:
+            meetingOperationID &+= 1
+            meetingActionTask?.cancel()
+            meetingActionTask = nil
+            stopMeetingTimer()
+            _ = meetingRecorder.pauseForInterruption(reason: reason)
+            syncMeetingStateFromRecorder()
+            syncIdleTimerState()
+            return
+        case .paused:
+            syncIdleTimerState()
+            return
+        case .idle:
+            break
+        }
         if isRecording {
             if stopRecordingAndTranscribe() {
                 statusMessage = "Aufnahme wurde bei Unterbrechung gesichert."
@@ -556,6 +621,206 @@ final class IOSAppState {
         } else if isStartingRecording {
             cancelRecording()
         }
+    }
+
+    // MARK: - Besprechungs- & Begehungs-Modus (segmentiert, sichtbar, unterbrechungssicher)
+
+    private func syncMeetingStateFromRecorder() {
+        meetingPhase = meetingRecorder.phase
+        meetingMarkers = meetingRecorder.markers
+        meetingElapsedSeconds = Int(meetingRecorder.elapsedSeconds)
+        meetingChunkCount = meetingRecorder.completedChunkCount
+    }
+
+    func startMeetingRecording() {
+        guard !isRecordingBusy else { return }
+        guard meetingConsentConfirmed else {
+            errorMessage = MeetingRecordingError.consentRequired.localizedDescription
+            return
+        }
+        errorMessage = nil
+        statusMessage = nil
+
+        meetingOperationID &+= 1
+        let opID = meetingOperationID
+        meetingPhase = .starting
+        syncIdleTimerState()
+
+        meetingActionTask?.cancel()
+        meetingActionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.meetingRecorder.startSession(consentConfirmed: true)
+                guard self.meetingOperationID == opID, !Task.isCancelled else {
+                    self.meetingRecorder.cancelSession()
+                    return
+                }
+                // Einwilligung für zukünftige Besprechungen nach erfolgreichem Start bewusst zurücksetzen.
+                self.meetingConsentConfirmed = false
+                self.syncMeetingStateFromRecorder()
+                self.syncIdleTimerState()
+                self.startMeetingTimer()
+            } catch is CancellationError {
+                if self.meetingOperationID == opID {
+                    self.syncMeetingStateFromRecorder()
+                    self.syncIdleTimerState()
+                }
+            } catch {
+                if self.meetingOperationID == opID {
+                    self.syncMeetingStateFromRecorder()
+                    self.syncIdleTimerState()
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func addMeetingMarker() {
+        guard !meetingPhase.isTransitioning, meetingPhase != .idle else { return }
+        errorMessage = nil
+        do {
+            if let marker = try meetingRecorder.addMarker() {
+                syncMeetingStateFromRecorder()
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                statusMessage = "\(marker.title) bei \(MeetingProtocol.formatTimestamp(marker.offsetSeconds)) markiert."
+            }
+        } catch {
+            syncMeetingStateFromRecorder()
+            syncIdleTimerState()
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func resumeMeetingRecording() {
+        guard case .paused(let previousReason) = meetingPhase else { return }
+        errorMessage = nil
+        statusMessage = nil
+        meetingOperationID &+= 1
+        let opID = meetingOperationID
+        meetingPhase = .resuming(previousReason: previousReason)
+        syncIdleTimerState()
+
+        meetingActionTask?.cancel()
+        meetingActionTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.meetingRecorder.resumeSession()
+                guard self.meetingOperationID == opID, !Task.isCancelled else { return }
+                self.syncMeetingStateFromRecorder()
+                self.syncIdleTimerState()
+                self.startMeetingTimer()
+            } catch is CancellationError {
+                if self.meetingOperationID == opID {
+                    self.syncMeetingStateFromRecorder()
+                    self.syncIdleTimerState()
+                }
+            } catch {
+                if self.meetingOperationID == opID {
+                    self.syncMeetingStateFromRecorder()
+                    self.syncIdleTimerState()
+                    self.errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func finishMeetingRecordingAndTranscribe() {
+        meetingOperationID &+= 1
+        meetingActionTask?.cancel()
+        meetingActionTask = nil
+        stopMeetingTimer()
+
+        do {
+            let session = try meetingRecorder.finishSession()
+            syncMeetingStateFromRecorder()
+            syncIdleTimerState()
+            enqueueMeetingSession(session)
+        } catch {
+            syncMeetingStateFromRecorder()
+            syncIdleTimerState()
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func cancelMeetingRecording() {
+        meetingOperationID &+= 1
+        meetingActionTask?.cancel()
+        meetingActionTask = nil
+        stopMeetingTimer()
+        meetingRecorder.cancelSession()
+        syncMeetingStateFromRecorder()
+        syncIdleTimerState()
+    }
+
+    private func startMeetingTimer() {
+        stopMeetingTimer()
+        meetingTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled else { break }
+                guard self.meetingPhase == .recording else { break }
+                do {
+                    _ = try self.meetingRecorder.tickAndRotateIfNeeded()
+                    self.syncMeetingStateFromRecorder()
+                    if self.meetingPhase != .recording {
+                        self.syncIdleTimerState()
+                        break
+                    }
+                } catch {
+                    self.syncMeetingStateFromRecorder()
+                    self.syncIdleTimerState()
+                    self.errorMessage = error.localizedDescription
+                    break
+                }
+            }
+        }
+    }
+
+    private func stopMeetingTimer() {
+        meetingTimerTask?.cancel()
+        meetingTimerTask = nil
+    }
+
+    func retryFailedMeetingSession(id: UUID) {
+        guard let idx = failedMeetingSessions.firstIndex(where: { $0.id == id }) else { return }
+        let session = failedMeetingSessions.remove(at: idx)
+        errorMessage = nil
+        enqueueMeetingSession(session)
+    }
+
+    func discardFailedMeetingSession(id: UUID) {
+        guard let idx = failedMeetingSessions.firstIndex(where: { $0.id == id }) else { return }
+        let session = failedMeetingSessions.remove(at: idx)
+        session.cleanupDirectory()
+    }
+
+    func renameMeetingSection(resultID: UUID, sectionID: UUID, newTitle: String) {
+        guard let idx = results.firstIndex(where: { $0.id == resultID }),
+              var proto = results[idx].meetingProtocol else {
+            return
+        }
+        let updatedMarkdown = proto.renameSection(
+            id: sectionID,
+            to: newTitle,
+            updatingMarkdown: results[idx].text
+        )
+        results[idx].meetingProtocol = proto
+        results[idx].text = updatedMarkdown
+        historySyncState.upsert(results[idx])
+        scheduleHistorySave()
+    }
+
+    private func enqueueMeetingSession(_ session: CompletedMeetingSession) {
+        meetingQueue.append(session)
+        queuedCount = jobQueue.count + meetingQueue.count
+        if activeTranscriptionTask == nil {
+            startNextJob()
+        }
+    }
+
+    private func storeFailedMeetingSession(_ session: CompletedMeetingSession) {
+        guard !failedMeetingSessions.contains(where: { $0.id == session.id }) else { return }
+        failedMeetingSessions.insert(session, at: 0)
     }
 
     // MARK: - Recording
@@ -790,7 +1055,7 @@ final class IOSAppState {
 
     private func enqueueJob(_ job: PendingJob) {
         jobQueue.append(job)
-        queuedCount = jobQueue.count
+        queuedCount = jobQueue.count + meetingQueue.count
         if activeTranscriptionTask == nil {
             startNextJob()
         }
@@ -800,9 +1065,14 @@ final class IOSAppState {
         activeJobGeneration &+= 1
         let pending = jobQueue
         jobQueue.removeAll()
+        let pendingMeetings = meetingQueue
+        meetingQueue.removeAll()
         queuedCount = 0
         for job in pending {
             cleanupCancelledJob(job)
+        }
+        for session in pendingMeetings {
+            storeFailedMeetingSession(session)
         }
         if let running = activeTranscriptionTask {
             running.cancel()
@@ -811,6 +1081,8 @@ final class IOSAppState {
         }
         isTranscribing = false
         currentJobName = nil
+        meetingProgressCurrent = 0
+        meetingProgressTotal = 0
     }
 
     private func cleanupCancelledJob(_ job: PendingJob) {
@@ -832,10 +1104,17 @@ final class IOSAppState {
     }
 
     private func startNextJob() {
+        if jobQueue.isEmpty && !meetingQueue.isEmpty {
+            let session = meetingQueue.removeFirst()
+            startMeetingTranscription(session)
+            return
+        }
         guard !jobQueue.isEmpty else {
             activeTranscriptionTask = nil
             isTranscribing = false
             currentJobName = nil
+            meetingProgressCurrent = 0
+            meetingProgressTotal = 0
             queuedCount = 0
             return
         }
@@ -843,8 +1122,10 @@ final class IOSAppState {
         activeJobGeneration &+= 1
         let gen = activeJobGeneration
         let job = jobQueue.removeFirst()
-        queuedCount = jobQueue.count
+        queuedCount = jobQueue.count + meetingQueue.count
         isTranscribing = true
+        meetingProgressCurrent = 0
+        meetingProgressTotal = 0
         currentJobName = job.isUserRecording ? "Aufnahme" : job.url.lastPathComponent
         errorMessage = nil
         statusMessage = nil
@@ -931,6 +1212,151 @@ final class IOSAppState {
         }
     }
 
+    private func startMeetingTranscription(_ session: CompletedMeetingSession) {
+        activeJobGeneration &+= 1
+        let gen = activeJobGeneration
+        queuedCount = jobQueue.count + meetingQueue.count
+        isTranscribing = true
+        meetingProgressCurrent = 1
+        meetingProgressTotal = max(1, session.chunks.count)
+        currentJobName = MeetingProtocol.defaultDisplayTitle(for: session.startedAt)
+        errorMessage = nil
+        statusMessage = nil
+
+        let chosenLanguage = selectedLanguage
+        let vocabSnapshot = vocabulary
+        let previousTask = drainingTask
+        drainingTask = nil
+
+        activeTranscriptionTask = Task { [weak self] in
+            if let previousTask {
+                await previousTask.value
+            }
+
+            guard let self else { return }
+            guard !Task.isCancelled, self.activeJobGeneration == gen else {
+                self.storeFailedMeetingSession(session)
+                return
+            }
+
+            let overallStart = Date()
+            var transcribedChunks: [TranscribedMeetingChunk] = []
+            var detectedLang = chosenLanguage.rawValue
+            var hadNonEmptySpeech = false
+
+            do {
+                for (index, chunk) in session.chunks.enumerated() {
+                    guard !Task.isCancelled, self.activeJobGeneration == gen else {
+                        self.storeFailedMeetingSession(session)
+                        return
+                    }
+                    self.meetingProgressCurrent = index + 1
+                    self.meetingProgressTotal = session.chunks.count
+
+                    let req = TranscriptionRequest(
+                        audioURL: chunk.fileURL,
+                        language: chosenLanguage,
+                        format: .text
+                    )
+                    do {
+                        let output = try await self.engine.transcribeWithSegments(req, vocabulary: vocabSnapshot)
+                        detectedLang = output.detectedLanguage
+                        hadNonEmptySpeech = true
+                        transcribedChunks.append(
+                            TranscribedMeetingChunk(
+                                offsetSeconds: chunk.offsetSeconds,
+                                durationSeconds: chunk.durationSeconds,
+                                text: output.text,
+                                segments: output.segments
+                            )
+                        )
+                    } catch TranscriptionError.emptyOutput {
+                        // Einzelne stille Abschnitte (z. B. Rundgang/Pause) überspringen, ohne die ganze Besprechung abzubrechen.
+                        transcribedChunks.append(
+                            TranscribedMeetingChunk(
+                                offsetSeconds: chunk.offsetSeconds,
+                                durationSeconds: chunk.durationSeconds,
+                                text: "",
+                                segments: []
+                            )
+                        )
+                    }
+                }
+
+                guard !Task.isCancelled, self.activeJobGeneration == gen else {
+                    self.storeFailedMeetingSession(session)
+                    return
+                }
+                guard hadNonEmptySpeech else {
+                    throw TranscriptionError.emptyOutput
+                }
+
+                let sections = MeetingTranscriptFormatter.buildSections(
+                    chunks: transcribedChunks,
+                    markers: session.markers,
+                    vocabulary: vocabSnapshot
+                )
+                let title = MeetingProtocol.defaultDisplayTitle(for: session.startedAt)
+                let proto = MeetingProtocol(
+                    title: title,
+                    recordedAt: session.startedAt,
+                    durationSeconds: session.totalDurationSeconds,
+                    languageCode: detectedLang,
+                    consentConfirmed: session.consentConfirmed,
+                    sections: sections
+                )
+                let markdown = proto.renderMarkdown()
+                let elapsedMs = max(1, Int(Date().timeIntervalSince(overallStart) * 1000))
+                let result = TranscriptionResult(
+                    sourceName: title,
+                    text: markdown,
+                    format: .text,
+                    detectedLanguage: detectedLang,
+                    durationMs: elapsedMs,
+                    createdAt: session.startedAt,
+                    meetingProtocol: proto
+                )
+
+                self.historySyncState.upsert(result)
+                self.historySyncState.trimLocalEntries(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
+                self.originalTextByResultID[result.id] = result.text
+                self.applyHistoryStateToUI(selectNewestIfAdded: true)
+                self.selectResult(id: result.id)
+                // Erst löschen, wenn exakt dieses Protokoll (`result.id`) nachweislich lokal gespeichert wurde.
+                let savedIDs = self.persistHistoryNow()
+                if savedIDs.contains(result.id) {
+                    session.cleanupDirectory()
+                } else {
+                    self.storeFailedMeetingSession(session)
+                }
+                // Im Besprechungs-Modus bewusst KEIN stilles Auto-Kopieren der Zwischenablage.
+            } catch is CancellationError {
+                self.storeFailedMeetingSession(session)
+                if self.activeJobGeneration == gen {
+                    self.isTranscribing = false
+                    self.currentJobName = nil
+                    self.meetingProgressCurrent = 0
+                    self.meetingProgressTotal = 0
+                    self.activeTranscriptionTask = nil
+                }
+                return
+            } catch {
+                guard self.activeJobGeneration == gen else {
+                    self.storeFailedMeetingSession(session)
+                    return
+                }
+                self.storeFailedMeetingSession(session)
+                self.errorMessage = error.localizedDescription
+            }
+
+            guard self.activeJobGeneration == gen else { return }
+            self.activeTranscriptionTask = nil
+            self.meetingProgressCurrent = 0
+            self.meetingProgressTotal = 0
+            self.startNextJob()
+        }
+    }
+
     // MARK: - Inline-Korrektur & 1-Tipp-Lernen
 
     func selectResult(id: UUID) {
@@ -961,6 +1387,7 @@ final class IOSAppState {
            isAutoCopyAfterEditEnabled,
            UIApplication.shared.applicationState == .active,
            let current = results.first(where: { $0.id == resultID }),
+           !current.isMeetingProtocol,
            current.text == expectedEditedText,
            !current.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             copyResult(current, showToast: true)

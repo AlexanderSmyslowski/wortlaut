@@ -8,6 +8,8 @@ struct TranscribeView: View {
     @State private var isDropTargeted = false
     @State private var copiedID: UUID?
     @State private var showClearHistoryConfirm = false
+    @State private var showCancelMeetingConfirm = false
+    @State private var showRenameSections = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -80,6 +82,26 @@ struct TranscribeView: View {
 
             recordingBar
 
+            if !state.failedMeetingSessions.isEmpty {
+                ForEach(state.failedMeetingSessions) { session in
+                    HStack(spacing: 12) {
+                        Text("Gesicherte Besprechung (\(MeetingProtocol.formatTimestamp(session.totalDurationSeconds))) bereit.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Erneut versuchen") {
+                            state.retryFailedMeetingSession(id: session.id)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Verwerfen", role: .destructive) {
+                            state.discardFailedMeetingSession(id: session.id)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(12)
+                    .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
             dropZone
 
             if !state.history.isEmpty {
@@ -98,6 +120,15 @@ struct TranscribeView: View {
             Text("Transkribieren")
                 .font(.title2.weight(.semibold))
 
+            Picker("Modus", selection: $state.recordingMode) {
+                ForEach(RecordingMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 220)
+            .disabled(state.isAnyRecordingBusy)
+
             Spacer()
 
             Picker("Sprache", selection: $state.language) {
@@ -107,18 +138,153 @@ struct TranscribeView: View {
             }
             .pickerStyle(.menu)
             .frame(width: 170)
+            .disabled(state.isAnyRecordingBusy)
 
-            Picker("Format", selection: $state.outputFormat) {
-                ForEach(OutputFormat.allCases) { fmt in
-                    Text(fmt.label).tag(fmt)
+            if state.recordingMode == .quickDictation {
+                Picker("Format", selection: $state.outputFormat) {
+                    ForEach(OutputFormat.allCases) { fmt in
+                        Text(fmt.label).tag(fmt)
+                    }
                 }
+                .pickerStyle(.menu)
+                .frame(width: 190)
+                .disabled(state.isAnyRecordingBusy)
+            } else {
+                Label("Markdown-Protokoll", systemImage: "doc.richtext")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.menu)
-            .frame(width: 190)
         }
     }
 
+    @ViewBuilder
     private var recordingBar: some View {
+        if state.recordingMode == .meeting || state.meetingPhase != .idle {
+            meetingRecordingBar
+        } else {
+            quickRecordingBar
+        }
+    }
+
+    private var meetingRecordingBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch state.meetingPhase {
+            case .idle:
+                HStack(spacing: 12) {
+                    Toggle("Alle Anwesenden sind mit der lokalen Aufnahme einverstanden", isOn: $state.meetingConsentConfirmed)
+                        .font(.callout)
+
+                    Spacer()
+
+                    Button {
+                        state.startMeetingRecording()
+                    } label: {
+                        Label("Besprechung starten", systemImage: "record.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(!state.meetingConsentConfirmed || state.isTranscribing)
+                }
+
+            case .starting:
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Besprechungsaufnahme wird gestartet…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .resuming:
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Besprechungsaufnahme wird fortgesetzt…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .recording:
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 10, height: 10)
+                    Text("AUFNAHME LÄUFT · LOKAL")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.red)
+                    Text(MeetingProtocol.formatLongDuration(TimeInterval(state.meetingElapsedSeconds)))
+                        .font(.body.monospacedDigit().weight(.semibold))
+
+                    Button {
+                        state.addMeetingMarker()
+                    } label: {
+                        Label("Abschnitt markieren (\(state.meetingMarkers.count))", systemImage: "bookmark.fill")
+                    }
+                    .keyboardShortcut("m", modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+
+                    Spacer()
+
+                    Button {
+                        state.finishMeetingRecordingAndTranscribe()
+                    } label: {
+                        Label("Beenden", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+
+                    Button("Verwerfen") {
+                        if state.meetingElapsedSeconds >= 5 {
+                            showCancelMeetingConfirm = true
+                        } else {
+                            state.cancelMeetingRecording()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+            case .paused(let reason):
+                HStack(spacing: 12) {
+                    Label("Pausiert (\(MeetingProtocol.formatLongDuration(TimeInterval(state.meetingElapsedSeconds))))", systemImage: "pause.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text(reason)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Fortsetzen") {
+                        state.resumeMeetingRecording()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Beenden") {
+                        state.finishMeetingRecordingAndTranscribe()
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Verwerfen", role: .destructive) {
+                        showCancelMeetingConfirm = true
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+        .confirmationDialog(
+            "Laufende Besprechung verwerfen?",
+            isPresented: $showCancelMeetingConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Besprechung verwerfen", role: .destructive) {
+                state.cancelMeetingRecording()
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Alle bisher aufgenommenen Abschnitte werden gelöscht.")
+        }
+    }
+
+    private var quickRecordingBar: some View {
         HStack(spacing: 12) {
             if state.isRecording {
                 Button {
@@ -179,7 +345,9 @@ struct TranscribeView: View {
             if state.isTranscribing {
                 ProgressView()
                     .controlSize(.regular)
-                Text("Transkribiert \(state.activeFileName ?? "Aufnahme")…")
+                Text(state.meetingProgressTotal > 1
+                     ? "Transkribiert Abschnitt \(state.meetingProgressCurrent) von \(state.meetingProgressTotal)…"
+                     : "Transkribiert \(state.activeFileName ?? "Aufnahme")…")
                     .font(.body)
                     .foregroundStyle(.secondary)
             } else {
@@ -291,6 +459,31 @@ struct TranscribeView: View {
                             .monospacedDigit()
                     }
 
+                    if let proto = result.meetingProtocol, !proto.sections.isEmpty {
+                        DisclosureGroup("Abschnitte umbenennen (\(proto.sections.count))", isExpanded: $showRenameSections) {
+                            VStack(spacing: 6) {
+                                ForEach(proto.sections) { section in
+                                    HStack(spacing: 8) {
+                                        Text(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 48, alignment: .leading)
+                                        TextField(
+                                            "Abschnittstitel",
+                                            text: Binding(
+                                                get: { section.title },
+                                                set: { state.renameMeetingSection(resultID: result.id, sectionID: section.id, newTitle: $0) }
+                                            )
+                                        )
+                                        .textFieldStyle(.roundedBorder)
+                                    }
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.callout)
+                    }
+
                     TextEditor(text: Binding(
                         get: { result.text },
                         set: { state.updateTranscriptText(for: result.id, newText: $0) }
@@ -330,8 +523,10 @@ struct TranscribeView: View {
 
                     HStack(spacing: 12) {
                         let isCopied = copiedID == result.id || state.lastAutoCopiedID == result.id
-                        if state.isRecording {
-                            Button(isCopied ? "Kopiert" : "Text kopieren") {
+                        let isMeeting = result.isMeetingProtocol
+                        let copyLabel = isCopied ? "Kopiert" : (isMeeting ? "Markdown kopieren" : "Text kopieren")
+                        if state.isAnyRecordingBusy {
+                            Button(copyLabel) {
                                 state.copyToPasteboard(result.text)
                                 copiedID = result.id
                                 let currentID = result.id
@@ -343,7 +538,7 @@ struct TranscribeView: View {
                             .keyboardShortcut("c", modifiers: [.command, .shift])
                             .buttonStyle(.bordered)
                         } else {
-                            Button(isCopied ? "Kopiert" : "Text kopieren") {
+                            Button(copyLabel) {
                                 state.copyToPasteboard(result.text)
                                 copiedID = result.id
                                 let currentID = result.id
@@ -356,7 +551,7 @@ struct TranscribeView: View {
                             .buttonStyle(.borderedProminent)
                         }
 
-                        Button("Als Datei sichern…") {
+                        Button(isMeeting ? "Als Markdown sichern…" : "Als Datei sichern…") {
                             saveResult(result)
                         }
                         .keyboardShortcut("s", modifiers: .command)
@@ -382,7 +577,7 @@ struct TranscribeView: View {
     private func saveResult(_ result: TranscriptionResult) {
         let panel = NSSavePanel()
         let baseName = URL(fileURLWithPath: result.sourceName).deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = "\(baseName).\(result.format.fileExtension)"
+        panel.nameFieldStringValue = "\(baseName).\(result.preferredFileExtension)"
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try result.text.write(to: url, atomically: true, encoding: .utf8)

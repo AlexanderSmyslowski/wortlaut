@@ -2,10 +2,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WortlautCore
 
+private struct MarkdownDocumentExport: Transferable {
+    let filename: String
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: UTType(filenameExtension: "md") ?? .plainText) { item in
+            item.data
+        }
+        .suggestedFileName { item in
+            item.filename
+        }
+    }
+}
+
 struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
     @State private var showClearHistoryConfirm = false
+    @State private var showCancelMeetingConfirm = false
+    @State private var showRenameSections = false
     @State private var focusedResultID: UUID?
     @FocusState private var isTranscriptFocused: Bool
 
@@ -107,31 +123,63 @@ struct IOSTranscribeView: View {
             } message: {
                 Text("Alle lokal gespeicherten Transkripte auf diesem iPhone werden entfernt.")
             }
+            .confirmationDialog(
+                "Laufende Besprechung verwerfen?",
+                isPresented: $showCancelMeetingConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Besprechung verwerfen", role: .destructive) {
+                    appState.cancelMeetingRecording()
+                }
+                Button("Weiter aufnehmen", role: .cancel) {}
+            } message: {
+                Text("Alle bisher aufgenommenen Abschnitte dieser Besprechung werden unwiderruflich gelöscht.")
+            }
         }
     }
 
     private var controlsBar: some View {
-        HStack(spacing: 12) {
-            Picker("Sprache", selection: $appState.selectedLanguage) {
-                ForEach(TranscriptionLanguage.pickerCases) { lang in
-                    Text(lang.label).tag(lang)
+        VStack(spacing: 6) {
+            Picker("Modus", selection: $appState.recordingMode) {
+                ForEach(RecordingMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
                 }
             }
-            .pickerStyle(.menu)
-            .frame(minHeight: 44)
+            .pickerStyle(.segmented)
+            .disabled(appState.isRecordingBusy)
+            .padding(.top, 6)
 
-            Spacer()
+            HStack(spacing: 12) {
+                Picker("Sprache", selection: $appState.selectedLanguage) {
+                    ForEach(TranscriptionLanguage.pickerCases) { lang in
+                        Text(lang.label).tag(lang)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: 44)
+                .disabled(appState.isRecordingBusy)
 
-            Picker("Format", selection: $appState.selectedFormat) {
-                ForEach(OutputFormat.allCases) { fmt in
-                    Text(fmt.label).tag(fmt)
+                Spacer()
+
+                if appState.recordingMode == .quickDictation {
+                    Picker("Format", selection: $appState.selectedFormat) {
+                        ForEach(OutputFormat.allCases) { fmt in
+                            Text(fmt.label).tag(fmt)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                    .disabled(appState.isRecordingBusy)
+                } else {
+                    Label("Markdown-Protokoll", systemImage: "doc.richtext")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
                 }
             }
-            .pickerStyle(.menu)
-            .frame(minHeight: 44)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .padding(.bottom, 4)
         .background(Color(.secondarySystemGroupedBackground))
     }
 
@@ -188,9 +236,23 @@ struct IOSTranscribeView: View {
                 }
             }
 
+            if appState.recordingMode == .meeting || appState.meetingPhase != .idle {
+                Section {
+                    meetingControlCard
+                }
+            }
+
             if appState.isTranscribing {
                 Section {
                     transcribingCard
+                }
+            }
+
+            if !appState.failedMeetingSessions.isEmpty {
+                Section {
+                    ForEach(appState.failedMeetingSessions) { savedSession in
+                        savedMeetingRetryCard(savedSession)
+                    }
                 }
             }
 
@@ -226,9 +288,11 @@ struct IOSTranscribeView: View {
                     Text(appState.currentJobName ?? "Aufnahme")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(appState.queuedCount > 0
-                         ? "Transkribiert offline … noch \(appState.queuedCount) in Warteschlange"
-                         : "Transkribiert offline auf diesem iPhone …")
+                    Text(appState.meetingProgressTotal > 1
+                         ? "Transkribiert offline Abschnitt \(appState.meetingProgressCurrent) von \(appState.meetingProgressTotal) …"
+                         : (appState.queuedCount > 0
+                            ? "Transkribiert offline … noch \(appState.queuedCount) in Warteschlange"
+                            : "Transkribiert offline auf diesem iPhone …"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -241,6 +305,162 @@ struct IOSTranscribeView: View {
                     .frame(minHeight: 44)
             }
             .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var meetingControlCard: some View {
+        switch appState.meetingPhase {
+        case .idle:
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Sichtbare lokale Aufnahme", systemImage: "record.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Text("Für Besprechungen und Begehungen: Abschnitte per Tipp markieren, Pausen trennen Absätze, Ausgabe als fertiges Markdown-Protokoll.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Toggle(isOn: $appState.meetingConsentConfirmed) {
+                    Text("Alle Anwesenden sind mit der lokalen Aufnahme einverstanden.")
+                        .font(.subheadline)
+                }
+                .frame(minHeight: 44)
+
+                Toggle(isOn: $appState.keepScreenAwakeDuringMeeting) {
+                    Text("Bildschirm während der Aufnahme aktiv halten")
+                        .font(.footnote)
+                }
+                .frame(minHeight: 44)
+            }
+            .padding(.vertical, 4)
+
+        case .starting:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Besprechungsaufnahme wird gestartet …")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
+
+        case .resuming:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text("Besprechungsaufnahme wird fortgesetzt …")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
+
+        case .recording:
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 12, height: 12)
+                    Text("AUFNAHME LÄUFT · LOKAL")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.red)
+                    Spacer()
+                    Text(MeetingProtocol.formatLongDuration(TimeInterval(appState.meetingElapsedSeconds)))
+                        .font(.title3.monospacedDigit().weight(.semibold))
+                        .accessibilityLabel("Aufnahmedauer \(MeetingProtocol.formatLongDuration(TimeInterval(appState.meetingElapsedSeconds)))")
+                }
+
+                Button {
+                    appState.addMeetingMarker()
+                } label: {
+                    Label("Abschnitt markieren", systemImage: "bookmark.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+
+                if !appState.meetingMarkers.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Gesetzte Abschnitte (\(appState.meetingMarkers.count))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        ForEach(appState.meetingMarkers.suffix(4)) { marker in
+                            HStack(spacing: 8) {
+                                Text(MeetingProtocol.formatTimestamp(marker.offsetSeconds))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text(marker.title)
+                                    .font(.footnote)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+
+        case .paused(let reason):
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("Aufnahme gesichert (pausiert)", systemImage: "pause.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Text(MeetingProtocol.formatLongDuration(TimeInterval(appState.meetingElapsedSeconds)))
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                }
+
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Button {
+                        appState.resumeMeetingRecording()
+                    } label: {
+                        Label("Fortsetzen", systemImage: "mic.fill")
+                            .frame(maxWidth: .infinity, minHeight: 46)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button {
+                        appState.finishMeetingRecordingAndTranscribe()
+                    } label: {
+                        Text("Beenden")
+                            .frame(minWidth: 96, minHeight: 46)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func savedMeetingRetryCard(_ session: CompletedMeetingSession) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Gesicherte Besprechung bereit")
+                .font(.subheadline.weight(.semibold))
+            Text("\(MeetingProtocol.defaultDisplayTitle(for: session.startedAt)) (\(MeetingProtocol.formatTimestamp(session.totalDurationSeconds)), \(session.chunks.count) Abschnitte) wurde lokal behalten.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button {
+                    appState.retryFailedMeetingSession(id: session.id)
+                } label: {
+                    Text("Erneut versuchen")
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.borderedProminent)
+
+                Button(role: .destructive) {
+                    appState.discardFailedMeetingSession(id: session.id)
+                } label: {
+                    Text("Verwerfen")
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .padding(.vertical, 4)
     }
@@ -309,6 +529,33 @@ struct IOSTranscribeView: View {
 
             Divider()
 
+            if let proto = result.meetingProtocol, !proto.sections.isEmpty {
+                DisclosureGroup("Abschnitte umbenennen (\(proto.sections.count))", isExpanded: $showRenameSections) {
+                    VStack(spacing: 8) {
+                        ForEach(proto.sections) { section in
+                            HStack(spacing: 8) {
+                                Text(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 48, alignment: .leading)
+                                TextField(
+                                    "Abschnittstitel",
+                                    text: Binding(
+                                        get: { section.title },
+                                        set: { appState.renameMeetingSection(resultID: result.id, sectionID: section.id, newTitle: $0) }
+                                    )
+                                )
+                                .textFieldStyle(.roundedBorder)
+                                .frame(minHeight: 44)
+                                .accessibilityLabel("Titel für Abschnitt ab \(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))")
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.footnote.weight(.medium))
+            }
+
             TextEditor(text: Binding(
                 get: { result.text },
                 set: { appState.updateTranscriptText(for: result.id, newText: $0) }
@@ -335,27 +582,53 @@ struct IOSTranscribeView: View {
                 learnedSuggestionChip(suggestion, resultID: result.id)
             }
 
+            if result.isMeetingProtocol,
+               appState.isHistoryICloudSyncEnabled,
+               result.text.utf8.count > TranscriptHistoryKVSSync.maxSingleEntryTextBytes {
+                Text("Dieses Protokoll ist über 32 KB groß und bleibt vollständig lokal gespeichert. Nutzen Sie „Teilen“ oder „Markdown kopieren“ für den Export.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             HStack(spacing: 10) {
                 let isCopied = appState.copiedResultID == result.id
+                let isMeeting = result.isMeetingProtocol
                 Button {
                     appState.copyResult(result, showToast: false)
                 } label: {
-                    Label(isCopied ? "Kopiert" : "Kopieren",
+                    Label(isCopied ? "Kopiert" : (isMeeting ? "Markdown kopieren" : "Kopieren"),
                           systemImage: isCopied ? "checkmark" : "doc.on.doc")
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel(isCopied ? "Text kopiert" : "Text kopieren")
+                .accessibilityLabel(isCopied ? "Text kopiert" : (isMeeting ? "Markdown kopieren" : "Text kopieren"))
 
-                ShareLink(item: result.text) {
-                    Label("Teilen", systemImage: "square.and.arrow.up")
-                        .lineLimit(1)
-                        .frame(minWidth: 100, minHeight: 44)
+                if isMeeting {
+                    let mdFile = MarkdownDocumentExport(
+                        filename: safeMarkdownFilename(for: result),
+                        data: Data(result.text.utf8)
+                    )
+                    ShareLink(
+                        item: mdFile,
+                        preview: SharePreview(mdFile.filename, image: Image(systemName: "doc.richtext"))
+                    ) {
+                        Label("Teilen", systemImage: "square.and.arrow.up")
+                            .lineLimit(1)
+                            .frame(minWidth: 100, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Markdown-Protokoll teilen")
+                } else {
+                    ShareLink(item: result.text) {
+                        Label("Teilen", systemImage: "square.and.arrow.up")
+                            .lineLimit(1)
+                            .frame(minWidth: 100, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Text teilen")
                 }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Text teilen")
             }
         }
         .padding(.vertical, 6)
@@ -495,7 +768,44 @@ struct IOSTranscribeView: View {
                     .accessibilityLabel("In die Zwischenablage kopiert")
             }
             Divider()
-            if appState.isRecordingBusy {
+            if appState.meetingPhase != .idle {
+                HStack(spacing: 12) {
+                    Button {
+                        if appState.meetingElapsedSeconds >= 5 {
+                            showCancelMeetingConfirm = true
+                        } else {
+                            appState.cancelMeetingRecording()
+                        }
+                    } label: {
+                        Text("Verwerfen")
+                            .frame(minWidth: 92, minHeight: 48)
+                    }
+                    .buttonStyle(.bordered)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(appState.meetingPhase == .recording ? Color.red : Color.orange)
+                            .frame(width: 9, height: 9)
+                        Text(MeetingProtocol.formatLongDuration(TimeInterval(appState.meetingElapsedSeconds)))
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                    }
+                    .frame(minWidth: 74)
+                    .accessibilityLabel("Aufnahmedauer \(MeetingProtocol.formatLongDuration(TimeInterval(appState.meetingElapsedSeconds)))")
+
+                    Button {
+                        appState.finishMeetingRecordingAndTranscribe()
+                    } label: {
+                        Label("Beenden", systemImage: "stop.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(appState.meetingPhase.isTransitioning)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            } else if appState.isRecordingBusy {
                 HStack(spacing: 12) {
                     Button {
                         appState.cancelRecording()
@@ -528,6 +838,19 @@ struct IOSTranscribeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
+            } else if appState.recordingMode == .meeting {
+                Button {
+                    appState.startMeetingRecording()
+                } label: {
+                    Label("Besprechung starten", systemImage: "record.circle")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(!appState.meetingConsentConfirmed)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             } else {
                 Button {
                     appState.startRecording()
@@ -543,6 +866,13 @@ struct IOSTranscribeView: View {
         }
         .background(.bar)
         .animation(.easeInOut(duration: 0.2), value: appState.autoCopiedToastMessage)
+    }
+
+    private func safeMarkdownFilename(for result: TranscriptionResult) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd_HH-mm"
+        return "\(df.string(from: result.createdAt))_Besprechung.md"
     }
 
     private func formatDuration(_ seconds: Int) -> String {

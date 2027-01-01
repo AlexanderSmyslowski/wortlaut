@@ -1294,3 +1294,169 @@ func transcribeBloodEngineOfflineGuardsAndInvocation() async throws {
     }
 }
 #endif
+
+@Test("Besprechungs-Modus gliedert Abschnitte, trennt Pausen-Absätze, bereinigt Markdown, schützt Einwilligung und wahrt KVS-Budget")
+func meetingProtocolSectionsMarkdownConsentAndSync() async throws {
+    let vocab = Vocabulary(rules: [
+        VocabRule(canonical: "GitHub", aliases: ["Gitap"]),
+        VocabRule(canonical: "Buffet", aliases: ["Büfet"]),
+    ])
+
+    // 1. Pausen-Absatztrennung (>= 2.2 s) + Wörterbuch
+    let timedSegments = [
+        TimedSegment(startTime: 0.0, duration: 0.5, text: "Wir"),
+        TimedSegment(startTime: 0.6, duration: 0.4, text: "planen"),
+        TimedSegment(startTime: 1.1, duration: 0.5, text: "das"),
+        TimedSegment(startTime: 1.7, duration: 0.5, text: "Büfet."),
+        // 3.0 s Pause -> neuer Absatz!
+        TimedSegment(startTime: 5.2, duration: 0.5, text: "Danach"),
+        TimedSegment(startTime: 5.8, duration: 0.5, text: "Gitap"),
+        TimedSegment(startTime: 6.4, duration: 0.5, text: "prüfen."),
+    ]
+    let paragraphs = MeetingTranscriptFormatter.formatParagraphs(
+        segments: timedSegments,
+        fallbackText: "",
+        vocabulary: vocab
+    )
+    #expect(paragraphs == "Wir planen das Buffet.\n\nDanach GitHub prüfen.")
+
+    // 2. Abschnittsmarken (inkl. Doppeltipp < 1 s) & gemischte Chunks (mit und ohne Timestamps)
+    let m1 = MeetingMarker(offsetSeconds: 0, title: "Begrüßung")
+    let mDuplicate = MeetingMarker(offsetSeconds: 0.4, title: "Doppeltipp")
+    let m2 = MeetingMarker(offsetSeconds: 120, title: "### Küche\n<script>`test`")
+    let chunks = [
+        TranscribedMeetingChunk(offsetSeconds: 0, durationSeconds: 90, text: "", segments: timedSegments),
+        TranscribedMeetingChunk(offsetSeconds: 120, durationSeconds: 60, text: "Kühlhaus prüfen und Büfet aufbauen.", segments: []),
+    ]
+    let sections = MeetingTranscriptFormatter.buildSections(
+        chunks: chunks,
+        markers: [m2, mDuplicate, m1],
+        vocabulary: vocab
+    )
+    #expect(sections.count == 2)
+    #expect(sections[0].title == "Begrüßung")
+    #expect(sections[0].text.contains("Wir planen das Buffet.\n\nDanach GitHub prüfen."))
+    #expect(sections[1].title == "Küche ‹script›'test'")
+    #expect(!sections[1].title.contains("\n"))
+    #expect(!sections[1].title.hasPrefix("#"))
+    #expect(sections[1].text == "Kühlhaus prüfen und Buffet aufbauen.")
+
+    // 3. Markdown-Ausgabe & Umbenennen ohne Verlust manueller Body-Korrekturen
+    var proto = MeetingProtocol(
+        title: "Begehung #1\nHaus",
+        recordedAt: Date(timeIntervalSince1970: 1_798_800_000),
+        durationSeconds: 862,
+        languageCode: "de",
+        consentConfirmed: true,
+        sections: sections
+    )
+    let initialMarkdown = proto.renderMarkdown()
+    #expect(initialMarkdown.contains("# Begehung #1 Haus"))
+    #expect(initialMarkdown.contains("- **Dauer:** 14:22"))
+    #expect(initialMarkdown.contains("## Begrüßung (00:00)"))
+    #expect(initialMarkdown.contains("## Küche ‹script›'test' (02:00)"))
+
+    let userEditedMarkdown = initialMarkdown.replacingOccurrences(of: "Kühlhaus prüfen", with: "Kühlhaus & Strom prüfen")
+    let renamedMarkdown = proto.renameSection(
+        id: sections[1].id,
+        to: "Küche & Strom",
+        updatingMarkdown: userEditedMarkdown
+    )
+    #expect(renamedMarkdown.contains("## Küche & Strom (02:00)"))
+    #expect(renamedMarkdown.contains("Kühlhaus & Strom prüfen"))
+
+    // Manuell geänderte oder entfernte Überschrift darf niemals den manuell korrigierten Body verwerfen
+    let manuallyAlteredHeading = renamedMarkdown.replacingOccurrences(of: "## Küche & Strom (02:00)", with: "## Eigene Überschrift (02:00)")
+    let renamedAfterManualHeading = proto.renameSection(
+        id: sections[1].id,
+        to: "Küche Final",
+        updatingMarkdown: manuallyAlteredHeading
+    )
+    #expect(renamedAfterManualHeading.contains("## Küche Final (02:00)"))
+    #expect(renamedAfterManualHeading.contains("Kühlhaus & Strom prüfen"))
+
+    let removedHeadingMarkdown = "# Besprechung\n\nKomplett eigener Text ohne Abschnitts-Überschriften."
+    let preservedCustomMarkdown = proto.renameSection(
+        id: sections[1].id,
+        to: "Ignoriert",
+        updatingMarkdown: removedHeadingMarkdown
+    )
+    #expect(preservedCustomMarkdown == removedHeadingMarkdown)
+
+    // 3b. SRT-Zeitsegmente aus whisper_blood parsen -> Pausen-Absatztrennung auch auf macOS innerhalb eines Chunks
+    let srtSample = """
+    1
+    00:00:00,000 --> 00:00:01,500
+    Erster Satz vor Pause.
+
+    2
+    00:00:04,500 --> 00:00:06,000
+    Zweiter Satz nach drei Sekunden Pause.
+    """
+    let parsedSRT = MeetingTranscriptFormatter.parseSRTSegments(from: srtSample)
+    #expect(parsedSRT.count == 2)
+    let macParagraphs = MeetingTranscriptFormatter.formatParagraphs(
+        segments: parsedSRT,
+        fallbackText: "",
+        vocabulary: vocab
+    )
+    #expect(macParagraphs == "Erster Satz vor Pause.\n\nZweiter Satz nach drei Sekunden Pause.")
+
+    // 4. Technische Einwilligungssperre im SegmentedAudioRecorder (DSGVO / § 201 StGB)
+    let recorder = await MainActor.run { SegmentedAudioRecorder() }
+    do {
+        try await recorder.startSession(consentConfirmed: false)
+        Issue.record("Ohne Einwilligung darf keine Besprechung starten.")
+    } catch let err as MeetingRecordingError {
+        if case .consentRequired = err {
+            // erwartet
+        } else {
+            Issue.record("Unerwarteter Fehler: \(err)")
+        }
+    }
+
+    // 5. E2E-KVS-Projektion strippt strukturiertes meetingProtocol, behält aber isMeetingProtocol=true;
+    // lokaler Merge bleibt kommutativ und bewahrt lokale Struktur auch bei neuerer Cloud-Korrektur!
+    let key = try SyncKeyMaterial.generate()
+    let smallResult = TranscriptionResult(
+        sourceName: "Besprechung · Heute, 14:00",
+        text: renamedMarkdown,
+        format: .text,
+        detectedLanguage: "de",
+        durationMs: 2500,
+        meetingProtocol: proto
+    )
+    let hugeResult = TranscriptionResult(
+        sourceName: "Lange Begehung",
+        text: String(repeating: "A", count: TranscriptHistoryKVSSync.maxSingleEntryTextBytes + 4096),
+        format: .text,
+        detectedLanguage: "de",
+        durationMs: 9000,
+        meetingProtocol: proto
+    )
+    var localState = TranscriptHistorySyncState()
+    localState.upsert(smallResult)
+    localState.upsert(hugeResult)
+
+    let projection = try TranscriptHistoryKVSSync.makeEncryptedCloudProjection(from: localState, using: key)
+    #expect(projection.sealedData.count <= TranscriptHistoryKVSSync.maxCloudPayloadBytes)
+    #expect(projection.state.entries[hugeResult.id] == nil)
+    #expect(projection.state.entries[smallResult.id]?.result.meetingProtocol == nil)
+    #expect(projection.state.entries[smallResult.id]?.result.isMeetingProtocol == true)
+    #expect(projection.state.entries[smallResult.id]?.result.text == renamedMarkdown)
+
+    // Neuere Bearbeitung vom Mac (ohne lokales meetingProtocol) -> Merge übernimmt neuen Text UND bewahrt lokale Struktur!
+    var remoteEditedState = projection.state
+    if var remoteEntry = remoteEditedState.entries[smallResult.id] {
+        remoteEntry.result.text = renamedMarkdown + "\n\nNachtrag vom Mac."
+        remoteEntry.updatedAt = remoteEntry.updatedAt.addingTimeInterval(10)
+        remoteEditedState.entries[smallResult.id] = remoteEntry
+    }
+    let mergedAB = TranscriptHistorySyncState.merge(local: localState, remote: remoteEditedState)
+    let mergedBA = TranscriptHistorySyncState.merge(local: remoteEditedState, remote: localState)
+    #expect(mergedAB == mergedBA)
+    #expect(mergedAB.entries[smallResult.id]?.result.text.contains("Nachtrag vom Mac.") == true)
+    #expect(mergedAB.entries[smallResult.id]?.result.isMeetingProtocol == true)
+    #expect(mergedAB.entries[smallResult.id]?.result.meetingProtocol != nil)
+    #expect(mergedAB.entries[hugeResult.id] != nil)
+}

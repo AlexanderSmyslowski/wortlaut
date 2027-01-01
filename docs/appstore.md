@@ -27,7 +27,8 @@ Wortlaut verwandelt Sprachaufnahmen, Sprachmemos und geteilte Sprachnachrichten 
 Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`requiresOnDeviceRecognition = true`). Ab Start bleibt alles zu 100 % lokal auf Ihrem Gerät – ohne Cloud-Konto, ohne eigene Server und ohne Abo. Erst auf Ihren ausdrücklichen Wunsch (Opt-in in den Einstellungen) können Sie Wörterbuch und Verlauf separat **Ende-zu-Ende-verschlüsselt** (AES-256-GCM über Ihren Apple-iCloud-Schlüsselbund) zwischen iPhone und Mac abgleichen – weder CommCats noch Apple können Inhalte lesen.
 
 **Funktionen:**
-- **Einhand-Aufnahme & Auto-Kopieren:** Aufnahme per Aktionstaste, Kurzbefehl oder am unteren Bildschirmrand starten; nach dem Beenden landet der fertige Text auf Wunsch direkt in Ihrer Zwischenablage – bereit zum Einfügen mit Apples Tastatur.
+- **Einhand-Kurzdiktat & Auto-Kopieren:** Aufnahme per Aktionstaste, Kurzbefehl oder am unteren Bildschirmrand starten; nach dem Beenden landet der fertige Text auf Wunsch direkt in Ihrer lokalen Zwischenablage – bereit zum Einfügen mit Apples Tastatur.
+- **Sichtbarer Besprechungs- & Begehungs-Modus:** Offene lokale Aufnahme mit Einwilligungs-Bestätigung vor Beginn, roter Aufnahme-Anzeige mit Laufzeit, 1-Tipp-Abschnittsmarken, Pausen-Absatztrennung, Unterbrechungssicherheit bei Anrufen und fertigem Markdown-Protokoll zum Kopieren oder Teilen (`.md`).
 - **Direktes Bearbeiten & 1-Tipp-Lernen:** Text direkt antippen und ausbessern; einzelne Wortkorrekturen lassen sich mit einem Tipp als Wörterbuch-Regel merken.
 - **Teilen-Erweiterung & Datei-Import:** Sprachnachrichten aus WhatsApp oder Apple Sprachmemos über das Teilen-Menü offline übernehmen oder M4A, MP3, WAV, OPUS, OGG, FLAC und MP4 aus der Dateien-App importieren.
 - **Eigenes Wörterbuch:** Fachbegriffe hinterlegen oder das neutrale Starterset laden – optional über Ihr privates Apple-iCloud-Konto mit anderen eigenen Geräten abgleichbar.

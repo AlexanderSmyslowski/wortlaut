@@ -103,6 +103,10 @@ public struct TranscriptionResult: Identifiable, Equatable, Codable, Sendable {
     public var detectedLanguage: String
     public var durationMs: Int
     public var createdAt: Date
+    /// Kennzeichnet Besprechungs- & Begehungsprotokolle auch nach kompaktem E2E-iCloud-Sync (ohne volles Struktur-Objekt).
+    public var isMeetingProtocol: Bool
+    /// Strukturiertes Protokoll bei Aufnahmen im Besprechungs- & Begehungs-Modus (optional, voll rückwärtskompatibel).
+    public var meetingProtocol: MeetingProtocol?
 
     public init(
         id: UUID = UUID(),
@@ -111,7 +115,9 @@ public struct TranscriptionResult: Identifiable, Equatable, Codable, Sendable {
         format: OutputFormat,
         detectedLanguage: String,
         durationMs: Int,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        isMeetingProtocol: Bool? = nil,
+        meetingProtocol: MeetingProtocol? = nil
     ) {
         self.id = id
         self.sourceName = sourceName
@@ -120,6 +126,38 @@ public struct TranscriptionResult: Identifiable, Equatable, Codable, Sendable {
         self.detectedLanguage = detectedLanguage
         self.durationMs = durationMs
         self.createdAt = createdAt
+        self.isMeetingProtocol = isMeetingProtocol ?? (meetingProtocol != nil)
+        self.meetingProtocol = meetingProtocol
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case sourceName
+        case text
+        case format
+        case detectedLanguage
+        case durationMs
+        case createdAt
+        case isMeetingProtocol
+        case meetingProtocol
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.sourceName = try container.decode(String.self, forKey: .sourceName)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.format = try container.decode(OutputFormat.self, forKey: .format)
+        self.detectedLanguage = try container.decode(String.self, forKey: .detectedLanguage)
+        self.durationMs = try container.decode(Int.self, forKey: .durationMs)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.meetingProtocol = try container.decodeIfPresent(MeetingProtocol.self, forKey: .meetingProtocol)
+        self.isMeetingProtocol = try container.decodeIfPresent(Bool.self, forKey: .isMeetingProtocol) ?? (self.meetingProtocol != nil)
+    }
+
+    /// Bevorzugte Dateiendung beim Export (`md` für Besprechungsprotokolle, sonst `txt`/`srt`).
+    public var preferredFileExtension: String {
+        isMeetingProtocol ? "md" : format.fileExtension
     }
 
     /// Formatiert für eigene Mikrofon-Aufnahmen eine ruhige, lesbare Zeitangabe statt eines technischen Dateinamens.
