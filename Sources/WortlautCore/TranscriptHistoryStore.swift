@@ -235,6 +235,9 @@ public struct TranscriptHistorySyncState: Codable, Equatable, Sendable {
             let idsA = pa.sections.map(\.id.uuidString).joined(separator: ",")
             let idsB = pb.sections.map(\.id.uuidString).joined(separator: ",")
             if idsA != idsB { return idsA < idsB }
+            let spA = pa.speakers.map { "\($0.id)=\($0.displayName)" }.joined(separator: ",")
+            let spB = pb.speakers.map { "\($0.id)=\($0.displayName)" }.joined(separator: ",")
+            if spA != spB { return spA < spB }
             return pa.recordedAt > pb.recordedAt
         }
         return false

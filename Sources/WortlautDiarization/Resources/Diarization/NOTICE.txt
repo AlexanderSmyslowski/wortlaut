@@ -1,0 +1,44 @@
+Third-Party Model Licenses & Attributions — Wortlaut Diarization Bundle
+
+This bundle contains two pre-converted Core ML speaker diarization models
+originating from https://huggingface.co/FluidInference/speaker-diarization-coreml:
+
+1. pyannote_segmentation.mlmodelc
+   - Upstream checkpoint: pyannote/segmentation-3.0
+     https://huggingface.co/pyannote/segmentation-3.0
+   - Copyright (c) 2023 CNRS
+   - License: MIT License (full text reproduced below)
+   - Modifications: Converted to Core ML with fixed input shapes by Fluid Inference.
+
+2. wespeaker_v2.mlmodelc
+   - Upstream checkpoint: pyannote/wespeaker-voxceleb-resnet34-LM
+     (wrapping WeSpeaker VoxCeleb ResNet34-LM: https://github.com/wenet-e2e/wespeaker)
+     https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM
+   - License: Creative Commons Attribution 4.0 International (CC-BY-4.0)
+     https://creativecommons.org/licenses/by/4.0/
+   - Attribution: WeSpeaker, pyannote, and Fluid Inference.
+   - Modifications: Modified Core ML conversion by Fluid Inference with fixed
+     input shapes, fused FBank frontend, and 8-bit palettized weights.
+
+------------------------------------------------------------------------
+MIT License (pyannote/segmentation-3.0)
+
+Copyright (c) 2023 CNRS
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

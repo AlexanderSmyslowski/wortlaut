@@ -164,13 +164,28 @@ struct IOSSettingsView: View {
                     Text("Standardmäßig bleibt alles zu 100 % lokal auf diesem iPhone. Erst bei aktivem Opt-in verschlüsselt Wortlaut die Daten Ende-zu-Ende (AES-256-GCM) mit einem Schlüssel in Ihrem Apple-iCloud-Schlüsselbund – weder CommCats noch Apple können Inhalte lesen. Ist der iCloud-Schlüsselbund auf einem Gerät aus, werden weiter niemals Klartextdaten geschrieben und andere Geräte entschlüsseln erst nach Aktivierung des iCloud-Schlüsselbunds. Audiodateien verlassen Ihr Gerät niemals.")
                 }
 
-                Section("Datenschutz & Quellcode") {
+                Section("Datenschutz & Lizenzen") {
                     if let privacyURL = URL(string: "https://github.com/AlexanderSmyslowski/wortlaut/blob/main/docs/privacy.md") {
                         Link(destination: privacyURL) {
                             Label("Datenschutzerklärung öffnen", systemImage: "hand.raised")
                                 .frame(minHeight: 44)
                         }
                     }
+                    if let licenseURL = URL(string: "https://github.com/AlexanderSmyslowski/wortlaut/blob/main/LICENSE") {
+                        Link(destination: licenseURL) {
+                            Label("Lizenz & Modell-Hinweise (MIT / CC-BY-4.0)", systemImage: "doc.text")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    if let ccURL = URL(string: "https://creativecommons.org/licenses/by/4.0/") {
+                        Link(destination: ccURL) {
+                            Label("CC-BY-4.0 Lizenztext öffnen", systemImage: "link")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                    Text("Optionale lokale Sprechertrennung (Beta) nutzt modifizierte Core-ML-Konvertierungen von Fluid Inference auf Basis von pyannote/segmentation-3.0 (MIT, © 2023 CNRS) und WeSpeaker VoxCeleb ResNet34-LM / pyannote (CC-BY-4.0). Alle Modelle laufen vollständig lokal ohne Netzwerk.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Einstellungen")

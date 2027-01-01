@@ -28,7 +28,7 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 
 **Funktionen:**
 - **Einhand-Kurzdiktat & Auto-Kopieren:** Aufnahme per Aktionstaste, Kurzbefehl oder am unteren Bildschirmrand starten; nach dem Beenden landet der fertige Text auf Wunsch direkt in Ihrer lokalen Zwischenablage – bereit zum Einfügen mit Apples Tastatur.
-- **Sichtbarer Besprechungs- & Begehungs-Modus:** Offene lokale Aufnahme mit Einwilligungs-Bestätigung vor Beginn, roter Aufnahme-Anzeige mit Laufzeit, 1-Tipp-Abschnittsmarken, Pausen-Absatztrennung, Unterbrechungssicherheit bei Anrufen und fertigem Markdown-Protokoll zum Kopieren oder Teilen (`.md`).
+- **Sichtbarer Besprechungs- & Begehungs-Modus:** Offene lokale Aufnahme mit Einwilligungs-Bestätigung vor Beginn, roter Aufnahme-Anzeige mit Laufzeit, 1-Tipp-Abschnittsmarken, Pausen-Absatztrennung, optionaler lokaler Sprechertrennung (Beta, ohne Stimmprofile, Sprecher umbenennbar), Unterbrechungssicherheit bei Anrufen und fertigem Markdown-Protokoll zum Kopieren oder Teilen (`.md`).
 - **Direktes Bearbeiten & 1-Tipp-Lernen:** Text direkt antippen und ausbessern; einzelne Wortkorrekturen lassen sich mit einem Tipp als Wörterbuch-Regel merken.
 - **Teilen-Erweiterung & Datei-Import:** Sprachnachrichten aus WhatsApp oder Apple Sprachmemos über das Teilen-Menü offline übernehmen oder M4A, MP3, WAV, OPUS, OGG, FLAC und MP4 aus der Dateien-App importieren.
 - **Eigenes Wörterbuch:** Fachbegriffe hinterlegen oder das neutrale Starterset laden – optional über Ihr privates Apple-iCloud-Konto mit anderen eigenen Geräten abgleichbar.
@@ -45,6 +45,7 @@ Alle Standard-Erkennungen laufen lokal über Apples On-Device-Spracherkennung (`
 
 > Wortlaut requires no account or login and operates no backend servers. All speech recognition runs strictly on-device via Apple's Speech framework with `requiresOnDeviceRecognition = true`. Audio files never leave the device.
 > - Both iCloud sync options (vocabulary and transcript history) are OFF by default (strictly 100% local out of the box; separate opt-in toggles in Einstellungen / Wörterbuch). When enabled, payloads are encrypted end-to-end on-device with Apple CryptoKit (AES-256-GCM) using a key stored in Apple iCloud Keychain (fail-closed; no external servers, no third-party crypto).
+> - Optional Beta speaker diarization (meeting mode only, OFF by default) runs strictly on-device via bundled Core ML models (zero network calls, no persistent voiceprints; explicit user consent toggle required before recording).
 > - AppIntent ("Diktat starten") is exposed for iPhone Action Button, Control Center, Shortcuts, and Siri (`openAppWhenRun = true`, `requiresLocalDeviceAuthentication`). Completed foreground dictations are automatically copied to the local pasteboard (toggleable in Einstellungen; never modified during background sync or launch).
 > To test:
 > 1. Tap "Aufnahme starten" at the bottom, speak a short sentence, and tap "Beenden".

@@ -14,6 +14,7 @@
 		A10000050000000000000001 /* IOSSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* IOSSettingsView.swift */; };
 		A100000B0000000000000001 /* WortlautAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000B0000000000000001 /* WortlautAppIntents.swift */; };
 		A10000060000000000000001 /* WortlautCore in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000001 /* WortlautCore */; };
+		A100000C0000000000000001 /* WortlautDiarization in Frameworks */ = {isa = PBXBuildFile; productRef = P10000040000000000000001 /* WortlautDiarization */; };
 		A10000070000000000000001 /* WortlautShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B20000090000000000000001 /* WortlautShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A10000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* Assets.xcassets */; };
 		A10000090000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B100000A0000000000000001 /* PrivacyInfo.xcprivacy */; };
@@ -71,6 +72,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000060000000000000001 /* WortlautCore in Frameworks */,
+				A100000C0000000000000001 /* WortlautDiarization in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -151,6 +153,7 @@
 			name = WortlautIOS;
 			packageProductDependencies = (
 				P10000010000000000000001 /* WortlautCore */,
+				P10000040000000000000001 /* WortlautDiarization */,
 			);
 			productName = Wortlaut;
 			productReference = B10000090000000000000001 /* Wortlaut.app */;
@@ -274,7 +277,7 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
@@ -293,7 +296,7 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -441,6 +444,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
 			productName = WortlautCore;
+		};
+		P10000040000000000000001 /* WortlautDiarization */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P00000010000000000000001 /* XCLocalSwiftPackageReference ".." */;
+			productName = WortlautDiarization;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

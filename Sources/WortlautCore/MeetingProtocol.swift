@@ -68,6 +68,41 @@ public struct TranscribedMeetingChunk: Equatable, Sendable {
     }
 }
 
+/// Anonymer, umbenennbarer Sprecher innerhalb einer einzelnen Besprechung (ohne biometrische Daten).
+public struct MeetingSpeaker: Identifiable, Equatable, Codable, Sendable {
+    public var id: String
+    public var displayName: String
+
+    public init(id: String, displayName: String) {
+        self.id = id
+        self.displayName = displayName
+    }
+}
+
+/// Zeitspanne eines anonymen Sprechers innerhalb einer Besprechung (ohne jegliche biometrischen Rohdaten).
+public struct DiarizedTurn: Equatable, Sendable {
+    public var speakerID: String
+    public var startTime: TimeInterval
+    public var endTime: TimeInterval
+
+    public init(speakerID: String, startTime: TimeInterval, endTime: TimeInterval) {
+        self.speakerID = speakerID
+        self.startTime = max(0, startTime)
+        self.endTime = max(self.startTime, endTime)
+    }
+}
+
+/// Ergebnis einer lokalen Sprechertrennung für eine einzelne Besprechung.
+public struct DiarizationResult: Equatable, Sendable {
+    public var speakers: [MeetingSpeaker]
+    public var turns: [DiarizedTurn]
+
+    public init(speakers: [MeetingSpeaker], turns: [DiarizedTurn]) {
+        self.speakers = speakers
+        self.turns = turns
+    }
+}
+
 /// Strukturiertes, lokal erzeugtes Besprechungs- oder Begehungsprotokoll mit Markdown-Ausgabe.
 public struct MeetingProtocol: Equatable, Codable, Sendable {
     public var title: String
@@ -76,6 +111,8 @@ public struct MeetingProtocol: Equatable, Codable, Sendable {
     public var languageCode: String
     public var consentConfirmed: Bool
     public var sections: [MeetingSection]
+    /// Optionale Sprecherliste aus der lokalen Beta-Sprechertrennung (rückwärtskompatibel: Standard leer).
+    public var speakers: [MeetingSpeaker]
 
     public init(
         title: String,
@@ -83,7 +120,8 @@ public struct MeetingProtocol: Equatable, Codable, Sendable {
         durationSeconds: TimeInterval,
         languageCode: String,
         consentConfirmed: Bool,
-        sections: [MeetingSection]
+        sections: [MeetingSection],
+        speakers: [MeetingSpeaker] = []
     ) {
         self.title = title
         self.recordedAt = recordedAt
@@ -91,6 +129,118 @@ public struct MeetingProtocol: Equatable, Codable, Sendable {
         self.languageCode = languageCode
         self.consentConfirmed = consentConfirmed
         self.sections = sections
+        self.speakers = speakers
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title
+        case recordedAt
+        case durationSeconds
+        case languageCode
+        case consentConfirmed
+        case sections
+        case speakers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.recordedAt = try container.decode(Date.self, forKey: .recordedAt)
+        self.durationSeconds = try container.decode(TimeInterval.self, forKey: .durationSeconds)
+        self.languageCode = try container.decode(String.self, forKey: .languageCode)
+        self.consentConfirmed = try container.decode(Bool.self, forKey: .consentConfirmed)
+        self.sections = try container.decode([MeetingSection].self, forKey: .sections)
+        self.speakers = try container.decodeIfPresent([MeetingSpeaker].self, forKey: .speakers) ?? []
+    }
+
+    /// Benennt einen Sprecher sicher um (z. B. `Sprecher 1` → `Alexander`) und aktualisiert gezielt
+    /// alle `**AlterName:**`-Zeilenanfänge sowie die Sprecher-Metazeile im Markdown, ohne Body-Korrekturen zu zerstören.
+    @discardableResult
+    public mutating func renameSpeaker(
+        id: String,
+        to newName: String,
+        updatingMarkdown currentMarkdown: String? = nil
+    ) -> String {
+        guard let idx = speakers.firstIndex(where: { $0.id == id }) else {
+            return currentMarkdown ?? renderMarkdown()
+        }
+        let fallback = "Sprecher \(idx + 1)"
+        let oldLabel = MeetingTranscriptFormatter.sanitizeSpeakerName(speakers[idx].displayName, fallback: fallback)
+        var newLabel = MeetingTranscriptFormatter.sanitizeSpeakerName(newName, fallback: fallback)
+        // Verhindert unbeabsichtigtes Verschmelzen zweier unterschiedlicher Sprecher bei identischem Namen.
+        let otherLabels = Set(
+            speakers.enumerated()
+                .filter { $0.offset != idx }
+                .map { MeetingTranscriptFormatter.sanitizeSpeakerName($0.element.displayName, fallback: "Sprecher \($0.offset + 1)").lowercased() }
+        )
+        if otherLabels.contains(newLabel.lowercased()) {
+            let base = newLabel
+            var suffix = 2
+            while true {
+                let suffixText = " \(suffix)"
+                let maxBaseLen = max(1, 60 - suffixText.count)
+                let trimmedBase = String(base.prefix(maxBaseLen)).trimmingCharacters(in: .whitespaces)
+                let candidate = "\(trimmedBase)\(suffixText)"
+                if !otherLabels.contains(candidate.lowercased()) {
+                    newLabel = candidate
+                    break
+                }
+                suffix += 1
+            }
+        }
+        guard oldLabel != newLabel else {
+            return currentMarkdown ?? renderMarkdown()
+        }
+
+        let oldSpeakerListLine = Self.speakerSummaryLine(for: speakers)
+        speakers[idx].displayName = newLabel
+        let newSpeakerListLine = Self.speakerSummaryLine(for: speakers)
+
+        let oldPrefix = "**\(oldLabel):**"
+        let newPrefix = "**\(newLabel):**"
+
+        for sIdx in sections.indices {
+            sections[sIdx].text = Self.replaceSpeakerPrefix(
+                in: sections[sIdx].text,
+                oldPrefix: oldPrefix,
+                newPrefix: newPrefix
+            )
+        }
+
+        if let currentMarkdown {
+            var updated = Self.replaceSpeakerPrefix(
+                in: currentMarkdown,
+                oldPrefix: oldPrefix,
+                newPrefix: newPrefix
+            )
+            if let oldLine = oldSpeakerListLine, let newLine = newSpeakerListLine {
+                var lines = updated.components(separatedBy: "\n")
+                if let metaIdx = lines.firstIndex(of: oldLine) {
+                    lines[metaIdx] = newLine
+                    updated = lines.joined(separator: "\n")
+                }
+            }
+            return updated
+        }
+        return renderMarkdown()
+    }
+
+    private static func speakerSummaryLine(for speakers: [MeetingSpeaker]) -> String? {
+        guard !speakers.isEmpty else { return nil }
+        let names = speakers.enumerated().map { idx, sp in
+            MeetingTranscriptFormatter.sanitizeSpeakerName(sp.displayName, fallback: "Sprecher \(idx + 1)")
+        }
+        return "- **Sprecher (lokal, Beta):** \(names.joined(separator: ", "))"
+    }
+
+    private static func replaceSpeakerPrefix(in text: String, oldPrefix: String, newPrefix: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        return lines.map { line in
+            if line.hasPrefix(oldPrefix) {
+                return newPrefix + line.dropFirst(oldPrefix.count)
+            }
+            return line
+        }.joined(separator: "\n")
     }
 
     /// Benennt einen Abschnitt sicher um (verhindert Zeilenumbrüche oder Markdown-Steuerzeichen in Überschriften)
@@ -150,7 +300,14 @@ public struct MeetingProtocol: Equatable, Codable, Sendable {
             "- **Sprache:** \(langUpper.isEmpty ? "DE" : langUpper)",
         ]
         if consentConfirmed {
-            lines.append("- **Hinweis:** Alle Anwesenden wurden vor Beginn über die lokale Aufnahme informiert.")
+            if speakers.isEmpty {
+                lines.append("- **Hinweis:** Alle Anwesenden wurden vor Beginn über die lokale Aufnahme informiert.")
+            } else {
+                lines.append("- **Hinweis:** Alle Anwesenden wurden vor Beginn über die lokale Aufnahme und die rein lokale Sprecherzuordnung (ohne Stimmprofile) informiert.")
+            }
+        }
+        if let speakerLine = Self.speakerSummaryLine(for: speakers) {
+            lines.append(speakerLine)
         }
 
         if sections.isEmpty {
@@ -244,12 +401,27 @@ public enum MeetingTranscriptFormatter {
         return collapsed.isEmpty ? fallback : collapsed
     }
 
+    /// Bereinigt Sprechernamen für sicheres Markdown (`**Name:**` ohne Formatbruch).
+    public static func sanitizeSpeakerName(_ raw: String, fallback: String) -> String {
+        var cleaned = sanitizeHeading(raw, fallback: "")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.count > 60 {
+            cleaned = String(cleaned.prefix(60)).trimmingCharacters(in: .whitespaces)
+        }
+        return cleaned.isEmpty ? fallback : cleaned
+    }
+
     /// Gruppiert zeitgestempelte Segmente bei längeren Sprechpausen (`>= pauseThresholdSeconds`) zu Absätzen.
     public static func formatParagraphs(
         segments: [TimedSegment],
         fallbackText: String,
         vocabulary: Vocabulary = Vocabulary(),
-        pauseThresholdSeconds: TimeInterval = defaultPauseThresholdSeconds
+        pauseThresholdSeconds: TimeInterval = defaultPauseThresholdSeconds,
+        speakerTurns: [DiarizedTurn] = [],
+        speakers: [MeetingSpeaker] = []
     ) -> String {
         let cleanedSegments = segments
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -261,26 +433,99 @@ public enum MeetingTranscriptFormatter {
         }
 
         let threshold = max(0.5, pauseThresholdSeconds)
-        var paragraphs: [[String]] = [[]]
+        let speakerNameByID: [String: String] = Dictionary(
+            uniqueKeysWithValues: speakers.enumerated().map { idx, sp in
+                (sp.id, sanitizeSpeakerName(sp.displayName, fallback: "Sprecher \(idx + 1)"))
+            }
+        )
+        let useSpeakers = !speakerTurns.isEmpty && !speakerNameByID.isEmpty
+
+        struct ParagraphBucket {
+            var speakerID: String?
+            var tokens: [String]
+        }
+
+        var paragraphs: [ParagraphBucket] = []
         var previousEnd: TimeInterval?
 
         for seg in cleanedSegments {
             let token = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !token.isEmpty else { continue }
-            if let prevEnd = previousEnd, (seg.startTime - prevEnd) >= threshold, !paragraphs[paragraphs.count - 1].isEmpty {
-                paragraphs.append([])
+            let matchedSpeaker: String? = useSpeakers
+                ? bestSpeakerID(for: seg, turns: speakerTurns)
+                : nil
+
+            let isPauseBreak = previousEnd.map { (seg.startTime - $0) >= threshold } ?? false
+            let isSpeakerChange: Bool = {
+                guard let last = paragraphs.last else { return true }
+                if useSpeakers, let matchedSpeaker, let prevSpeaker = last.speakerID {
+                    return matchedSpeaker != prevSpeaker
+                }
+                return false
+            }()
+
+            if paragraphs.isEmpty || isPauseBreak || isSpeakerChange {
+                let effectiveSpeaker = matchedSpeaker ?? paragraphs.last?.speakerID
+                paragraphs.append(ParagraphBucket(speakerID: effectiveSpeaker, tokens: [token]))
+            } else {
+                if paragraphs[paragraphs.count - 1].speakerID == nil, let matchedSpeaker {
+                    paragraphs[paragraphs.count - 1].speakerID = matchedSpeaker
+                }
+                paragraphs[paragraphs.count - 1].tokens.append(token)
             }
-            paragraphs[paragraphs.count - 1].append(token)
             let segEnd = seg.startTime + max(0, seg.duration)
             previousEnd = max(previousEnd ?? segEnd, segEnd)
         }
 
-        let rendered = paragraphs.compactMap { tokens -> String? in
-            let joined = joinTokens(tokens)
+        let rendered = paragraphs.compactMap { bucket -> String? in
+            let joined = joinTokens(bucket.tokens)
             guard !joined.isEmpty else { return nil }
-            return vocabulary.apply(to: joined)
+            let corrected = vocabulary.apply(to: joined)
+            if useSpeakers, let spID = bucket.speakerID, let label = speakerNameByID[spID] {
+                return "**\(label):** \(corrected)"
+            }
+            return corrected
         }
         return rendered.joined(separator: "\n\n")
+    }
+
+    private static func bestSpeakerID(for segment: TimedSegment, turns: [DiarizedTurn]) -> String? {
+        let segStart = segment.startTime
+        let segEnd = segment.startTime + max(0.05, segment.duration)
+
+        var bestOverlapID: String?
+        var bestOverlap: TimeInterval = 0
+
+        for turn in turns {
+            let overlap = min(segEnd, turn.endTime) - max(segStart, turn.startTime)
+            if overlap > bestOverlap {
+                bestOverlap = overlap
+                bestOverlapID = turn.speakerID
+            }
+        }
+        if let bestOverlapID {
+            return bestOverlapID
+        }
+
+        // Fallback: zeitlich nächster Turn innerhalb <= 1,5 s (bei kleiner ASR-Timestamp-Verschiebung)
+        let segMid = (segStart + segEnd) * 0.5
+        var nearestID: String?
+        var nearestDistance: TimeInterval = 1.5
+        for turn in turns {
+            let dist: TimeInterval
+            if segMid < turn.startTime {
+                dist = turn.startTime - segMid
+            } else if segMid > turn.endTime {
+                dist = segMid - turn.endTime
+            } else {
+                dist = 0
+            }
+            if dist <= nearestDistance {
+                nearestDistance = dist
+                nearestID = turn.speakerID
+            }
+        }
+        return nearestID
     }
 
     /// Normalisiert Abschnittsmarken: startet immer bei `00:00`, sortiert aufsteigend und fasst Doppeltipps (< 1 s) zusammen.
@@ -315,12 +560,14 @@ public enum MeetingTranscriptFormatter {
         return normalized
     }
 
-    /// Ordnet transkribierte Chunks (mit oder ohne Wort-Timestamps) den Abschnittsmarken zu und trennt Absätze.
+    /// Ordnet transkribierte Chunks (mit oder ohne Wort-Timestamps) den Abschnittsmarken zu und trennt Absätze (optional mit Sprecher-Labels).
     public static func buildSections(
         chunks: [TranscribedMeetingChunk],
         markers: [MeetingMarker],
         vocabulary: Vocabulary = Vocabulary(),
-        pauseThresholdSeconds: TimeInterval = defaultPauseThresholdSeconds
+        pauseThresholdSeconds: TimeInterval = defaultPauseThresholdSeconds,
+        speakerTurns: [DiarizedTurn] = [],
+        speakers: [MeetingSpeaker] = []
     ) -> [MeetingSection] {
         let normalizedMarkers = normalizeMarkers(markers)
         let sortedChunks = chunks.sorted { $0.offsetSeconds < $1.offsetSeconds }
@@ -373,7 +620,9 @@ public enum MeetingTranscriptFormatter {
                     segments: bucket.timedSegments,
                     fallbackText: "",
                     vocabulary: vocabulary,
-                    pauseThresholdSeconds: pauseThresholdSeconds
+                    pauseThresholdSeconds: pauseThresholdSeconds,
+                    speakerTurns: speakerTurns,
+                    speakers: speakers
                 )
                 if !formatted.isEmpty {
                     parts.append(formatted)

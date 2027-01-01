@@ -5,6 +5,7 @@ import Speech
 import UIKit
 import UniformTypeIdentifiers
 import WortlautCore
+import WortlautDiarization
 
 @MainActor
 @Observable
@@ -16,6 +17,7 @@ final class IOSAppState {
     private static let autoCopyAfterDictationKey = "wortlaut.ios.autoCopyAfterDictation"
     private static let autoCopyAfterEditKey = "wortlaut.ios.autoCopyAfterEdit"
     private static let keepScreenAwakeMeetingKey = "wortlaut.ios.keepScreenAwakeMeeting"
+    private static let meetingDiarizationEnabledKey = "wortlaut.ios.meetingDiarizationBeta"
     private static let iCloudSyncEnabledKey = "wortlaut.ios.icloudSyncEnabled"
     private static let historyICloudSyncEnabledKey = "wortlaut.ios.historyICloudSyncEnabled"
     private static let vocabAccountTokenKey = "wortlaut.ios.vocabAccountToken"
@@ -70,6 +72,16 @@ final class IOSAppState {
             syncIdleTimerState()
         }
     }
+    /// Optionale Offline-Sprechertrennung (Beta, Standard: AUS) ausschließlich im Besprechungs-Modus.
+    var isSpeakerDiarizationEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(isSpeakerDiarizationEnabled, forKey: Self.meetingDiarizationEnabledKey)
+            if isSpeakerDiarizationEnabled && !oldValue {
+                // Bei Aktivierung erweiterte Einwilligung bewusst neu bestätigen lassen.
+                meetingConsentConfirmed = false
+            }
+        }
+    }
 
     var recordingMode: RecordingMode = .quickDictation
     /// Wird vor jeder neuen Besprechung bewusst bestätigt und danach wieder zurückgesetzt (DSGVO / § 201 StGB).
@@ -80,6 +92,7 @@ final class IOSAppState {
     var meetingChunkCount: Int = 0
     var meetingProgressCurrent: Int = 0
     var meetingProgressTotal: Int = 0
+    var isDiarizingMeeting: Bool = false
     var failedMeetingSessions: [CompletedMeetingSession] = []
 
     var vocabulary: Vocabulary = Vocabulary()
@@ -123,6 +136,7 @@ final class IOSAppState {
     private let engine = AppleSpeechEngine()
     private let recorder = AudioRecorder()
     private let meetingRecorder = SegmentedAudioRecorder()
+    private let speakerDiarizer = SpeakerDiarizer()
     private let kvsSync = VocabularyKVSSync()
     private let historyStore = TranscriptHistoryStore()
     private let historySync = TranscriptHistoryKVSSync()
@@ -215,6 +229,12 @@ final class IOSAppState {
             self.keepScreenAwakeDuringMeeting = UserDefaults.standard.bool(forKey: Self.keepScreenAwakeMeetingKey)
         } else {
             self.keepScreenAwakeDuringMeeting = true
+        }
+
+        if UserDefaults.standard.object(forKey: Self.meetingDiarizationEnabledKey) != nil {
+            self.isSpeakerDiarizationEnabled = UserDefaults.standard.bool(forKey: Self.meetingDiarizationEnabledKey)
+        } else {
+            self.isSpeakerDiarizationEnabled = false
         }
 
         if UserDefaults.standard.object(forKey: Self.iCloudSyncEnabledKey) != nil {
@@ -643,6 +663,7 @@ final class IOSAppState {
 
         meetingOperationID &+= 1
         let opID = meetingOperationID
+        let diarizationFlag = isSpeakerDiarizationEnabled && SpeakerDiarizer.areBundledModelsAvailable()
         meetingPhase = .starting
         syncIdleTimerState()
 
@@ -650,7 +671,10 @@ final class IOSAppState {
         meetingActionTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.meetingRecorder.startSession(consentConfirmed: true)
+                try await self.meetingRecorder.startSession(
+                    consentConfirmed: true,
+                    enableSpeakerDiarization: diarizationFlag
+                )
                 guard self.meetingOperationID == opID, !Task.isCancelled else {
                     self.meetingRecorder.cancelSession()
                     return
@@ -802,6 +826,22 @@ final class IOSAppState {
         let updatedMarkdown = proto.renameSection(
             id: sectionID,
             to: newTitle,
+            updatingMarkdown: results[idx].text
+        )
+        results[idx].meetingProtocol = proto
+        results[idx].text = updatedMarkdown
+        historySyncState.upsert(results[idx])
+        scheduleHistorySave()
+    }
+
+    func renameMeetingSpeaker(resultID: UUID, speakerID: String, newName: String) {
+        guard let idx = results.firstIndex(where: { $0.id == resultID }),
+              var proto = results[idx].meetingProtocol else {
+            return
+        }
+        let updatedMarkdown = proto.renameSpeaker(
+            id: speakerID,
+            to: newName,
             updatingMarkdown: results[idx].text
         )
         results[idx].meetingProtocol = proto
@@ -1080,6 +1120,7 @@ final class IOSAppState {
             activeTranscriptionTask = nil
         }
         isTranscribing = false
+        isDiarizingMeeting = false
         currentJobName = nil
         meetingProgressCurrent = 0
         meetingProgressTotal = 0
@@ -1291,10 +1332,33 @@ final class IOSAppState {
                     throw TranscriptionError.emptyOutput
                 }
 
+                var diarizationResult = DiarizationResult(speakers: [], turns: [])
+                var diarizationFallbackNotice: String?
+                if session.enableSpeakerDiarization {
+                    self.isDiarizingMeeting = true
+                    do {
+                        diarizationResult = try await self.speakerDiarizer.diarize(chunks: session.chunks)
+                    } catch is CancellationError {
+                        self.isDiarizingMeeting = false
+                        throw CancellationError()
+                    } catch {
+                        // Bei Diarization-Fehler niemals das Besprechungs-Protokoll verwerfen.
+                        diarizationFallbackNotice = "Sprechertrennung konnte nicht angewendet werden – Protokoll ohne Sprecher-Zuordnung erstellt."
+                    }
+                    self.isDiarizingMeeting = false
+                }
+
+                guard !Task.isCancelled, self.activeJobGeneration == gen else {
+                    self.storeFailedMeetingSession(session)
+                    return
+                }
+
                 let sections = MeetingTranscriptFormatter.buildSections(
                     chunks: transcribedChunks,
                     markers: session.markers,
-                    vocabulary: vocabSnapshot
+                    vocabulary: vocabSnapshot,
+                    speakerTurns: diarizationResult.turns,
+                    speakers: diarizationResult.speakers
                 )
                 let title = MeetingProtocol.defaultDisplayTitle(for: session.startedAt)
                 let proto = MeetingProtocol(
@@ -1303,7 +1367,8 @@ final class IOSAppState {
                     durationSeconds: session.totalDurationSeconds,
                     languageCode: detectedLang,
                     consentConfirmed: session.consentConfirmed,
-                    sections: sections
+                    sections: sections,
+                    speakers: diarizationResult.speakers
                 )
                 let markdown = proto.renderMarkdown()
                 let elapsedMs = max(1, Int(Date().timeIntervalSince(overallStart) * 1000))
@@ -1329,11 +1394,15 @@ final class IOSAppState {
                 } else {
                     self.storeFailedMeetingSession(session)
                 }
+                if let diarizationFallbackNotice {
+                    self.statusMessage = diarizationFallbackNotice
+                }
                 // Im Besprechungs-Modus bewusst KEIN stilles Auto-Kopieren der Zwischenablage.
             } catch is CancellationError {
                 self.storeFailedMeetingSession(session)
                 if self.activeJobGeneration == gen {
                     self.isTranscribing = false
+                    self.isDiarizingMeeting = false
                     self.currentJobName = nil
                     self.meetingProgressCurrent = 0
                     self.meetingProgressTotal = 0
@@ -1346,11 +1415,13 @@ final class IOSAppState {
                     return
                 }
                 self.storeFailedMeetingSession(session)
+                self.isDiarizingMeeting = false
                 self.errorMessage = error.localizedDescription
             }
 
             guard self.activeJobGeneration == gen else { return }
             self.activeTranscriptionTask = nil
+            self.isDiarizingMeeting = false
             self.meetingProgressCurrent = 0
             self.meetingProgressTotal = 0
             self.startNextJob()

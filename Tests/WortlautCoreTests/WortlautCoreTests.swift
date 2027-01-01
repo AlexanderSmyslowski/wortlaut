@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Testing
 @testable import WortlautCore
+@testable import WortlautDiarization
 
 @Test("Wörterbuch ersetzt Aliase wortgrenzengenau ohne Kaskaden")
 func vocabularyWordBoundariesAndNoCascade() {
@@ -1459,4 +1460,174 @@ func meetingProtocolSectionsMarkdownConsentAndSync() async throws {
     #expect(mergedAB.entries[smallResult.id]?.result.isMeetingProtocol == true)
     #expect(mergedAB.entries[smallResult.id]?.result.meetingProtocol != nil)
     #expect(mergedAB.entries[hugeResult.id] != nil)
+}
+
+@Test("Globales Sprecher-Clustering hält IDs über 12 Chunks konsistent, benennt Sprecher verlustfrei um und läuft mit CoreML-Bundle")
+func speakerDiarizationClusteringRenameAndCoreML() async throws {
+    // 1. Synthetische Multi-Chunk-Besprechung (12 Chunks á 90 s = 18 Minuten) mit 2 klar getrennten Stimmen:
+    // Sprecher A startet in Chunk 1 und kehrt in Chunk 12 zurück -> muss exakt `speaker-1` bleiben!
+    func unitVec(dominantAxis: Int, jitter: Float) -> [Float] {
+        var v = [Float](repeating: 0.0, count: 256)
+        v[dominantAxis] = 1.0
+        v[(dominantAxis + 1) % 256] = jitter
+        return SpeakerClustering.l2Normalize(v)!
+    }
+
+    var observations: [SpeakerWindowObservation] = []
+    for chunkIdx in 0..<12 {
+        let baseOffset = Double(chunkIdx) * 90.0
+        // Sprecher A (Achse 0) spricht bei +5..+25s in jedem Chunk
+        observations.append(
+            SpeakerWindowObservation(
+                windowStartSeconds: baseOffset + 5.0,
+                embedding: unitVec(dominantAxis: 0, jitter: Float(chunkIdx) * 0.01),
+                weight: 120,
+                activeSpans: [(start: baseOffset + 5.0, end: baseOffset + 25.0)]
+            )
+        )
+        // Sprecher B (Achse 100) spricht bei +35..+55s in jedem Chunk
+        observations.append(
+            SpeakerWindowObservation(
+                windowStartSeconds: baseOffset + 35.0,
+                embedding: unitVec(dominantAxis: 100, jitter: Float(chunkIdx) * 0.01),
+                weight: 120,
+                activeSpans: [(start: baseOffset + 35.0, end: baseOffset + 55.0)]
+            )
+        )
+    }
+
+    let diarized = SpeakerClustering.cluster(observations: observations)
+    #expect(diarized.speakers.count == 2)
+    #expect(diarized.speakers[0].id == "speaker-1")
+    #expect(diarized.speakers[1].id == "speaker-2")
+
+    // Chunk 1 (t=10s) und Chunk 12 (t=1000s) müssen beide exakt `speaker-1` zugeordnet sein!
+    let chunk1Turn = diarized.turns.first { $0.startTime <= 10.0 && $0.endTime >= 10.0 }
+    let chunk12Turn = diarized.turns.first { $0.startTime <= 1000.0 && $0.endTime >= 1000.0 }
+    let chunk12Speaker2 = diarized.turns.first { $0.startTime <= 1030.0 && $0.endTime >= 1030.0 }
+    #expect(chunk1Turn?.speakerID == "speaker-1")
+    #expect(chunk12Turn?.speakerID == "speaker-1")
+    #expect(chunk12Speaker2?.speakerID == "speaker-2")
+
+    // 2. Zuordnung zu ASR-Segmenten & Markdown + Sprecher-Umbenennen ohne Verlust manueller Body-Korrekturen
+    let segments = [
+        TimedSegment(startTime: 6.0, duration: 1.5, text: "Guten Morgen zusammen."),
+        TimedSegment(startTime: 36.0, duration: 1.5, text: "Hallo, starten wir mit der Küche."),
+        TimedSegment(startTime: 996.0, duration: 1.5, text: "Abschließend noch die Technik."),
+    ]
+    let sections = MeetingTranscriptFormatter.buildSections(
+        chunks: [TranscribedMeetingChunk(offsetSeconds: 0, durationSeconds: 1080, text: "", segments: segments)],
+        markers: [MeetingMarker(offsetSeconds: 0, title: "Begehung")],
+        vocabulary: Vocabulary(),
+        speakerTurns: diarized.turns,
+        speakers: diarized.speakers
+    )
+    #expect(sections.count == 1)
+    #expect(sections[0].text.contains("**Sprecher 1:** Guten Morgen zusammen."))
+    #expect(sections[0].text.contains("**Sprecher 2:** Hallo, starten wir mit der Küche."))
+    #expect(sections[0].text.contains("**Sprecher 1:** Abschließend noch die Technik."))
+
+    var proto = MeetingProtocol(
+        title: "Begehung",
+        recordedAt: Date(timeIntervalSince1970: 1_798_800_000),
+        durationSeconds: 1080,
+        languageCode: "de",
+        consentConfirmed: true,
+        sections: sections,
+        speakers: diarized.speakers
+    )
+    let rendered = proto.renderMarkdown()
+    #expect(rendered.contains("- **Sprecher (lokal, Beta):** Sprecher 1, Sprecher 2"))
+    #expect(rendered.contains("rein lokale Sprecherzuordnung (ohne Stimmprofile)"))
+
+    let editedBody = rendered.replacingOccurrences(of: "mit der Küche", with: "mit der großen Küche")
+    let afterRename1 = proto.renameSpeaker(id: "speaker-1", to: "**Alexander:**", updatingMarkdown: editedBody)
+    #expect(afterRename1.contains("**Alexander:** Guten Morgen zusammen."))
+    #expect(afterRename1.contains("**Alexander:** Abschließend noch die Technik."))
+    #expect(afterRename1.contains("mit der großen Küche"))
+    #expect(afterRename1.contains("- **Sprecher (lokal, Beta):** Alexander, Sprecher 2"))
+
+    // Duplikat-Schutz: Wenn Sprecher 2 ebenfalls "Alexander" genannt wird, darf er nicht verschmelzen
+    let afterDuplicate = proto.renameSpeaker(id: "speaker-2", to: "Alexander", updatingMarkdown: afterRename1)
+    #expect(proto.speakers[1].displayName == "Alexander 2")
+    #expect(afterDuplicate.contains("**Alexander 2:** Hallo, starten wir mit der großen Küche."))
+
+    // 60-Zeichen-Duplikat-Schutz: Suffix bleibt innerhalb des 60-Zeichen-Limits erhalten
+    let sixtyCharName = String(repeating: "A", count: 60)
+    let afterLong1 = proto.renameSpeaker(id: "speaker-1", to: sixtyCharName, updatingMarkdown: afterDuplicate)
+    let afterLong2 = proto.renameSpeaker(id: "speaker-2", to: sixtyCharName, updatingMarkdown: afterLong1)
+    #expect(proto.speakers[0].displayName.count == 60)
+    #expect(proto.speakers[1].displayName.count <= 60)
+    #expect(proto.speakers[1].displayName != proto.speakers[0].displayName)
+    #expect(proto.speakers[1].displayName.hasSuffix(" 2"))
+    #expect(afterLong2.contains("**\(proto.speakers[1].displayName):**"))
+
+    // 2b. Hartes 220-Knoten-Cap bei > 260 stark streuenden Beobachtungen (darf nicht kubisch hängen!)
+    var scatteredObs: [SpeakerWindowObservation] = []
+    for i in 0..<260 {
+        var v = [Float](repeating: 0, count: 256)
+        v[i % 256] = 1.0
+        scatteredObs.append(
+            SpeakerWindowObservation(
+                windowStartSeconds: Double(i) * 5.0,
+                embedding: v,
+                weight: 50,
+                activeSpans: [(start: Double(i) * 5.0, end: Double(i) * 5.0 + 4.0)]
+            )
+        )
+    }
+    let scatteredStart = Date()
+    let scatteredResult = SpeakerClustering.cluster(observations: scatteredObs)
+    #expect(Date().timeIntervalSince(scatteredStart) < 2.0)
+    #expect(scatteredResult.speakers.count <= SpeakerClustering.defaultMaxSpeakers)
+
+    // 2c. NOTICE.txt mit MIT-Lizenztext ist im Diarization-Resource-Bundle enthalten
+    let modelURLs = SpeakerDiarizer.resolveModelURLs()
+    let noticeURL = modelURLs?.segmentation.deletingLastPathComponent().appendingPathComponent("NOTICE.txt")
+    #expect(noticeURL.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+
+    // 3. Symlink-Schutz in SpeakerDiarizer.load16kMonoPCM
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wortlaut-diar-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let realWav = tmpDir.appendingPathComponent("real.wav")
+    try writeSynthetic16kMonoWAV(to: realWav, durationSeconds: 11.0)
+    let symWav = tmpDir.appendingPathComponent("sym.wav")
+    try FileManager.default.createSymbolicLink(at: symWav, withDestinationURL: realWav)
+    #expect(throws: SpeakerDiarizationError.self) {
+        _ = try SpeakerDiarizer.load16kMonoPCM(from: symWav)
+    }
+
+    // 4. Echter CoreML-Bundle- & Inferenz-Check auf gebündelten .mlmodelc-Modellen (ohne Netzwerk!)
+    #expect(SpeakerDiarizer.areBundledModelsAvailable())
+    let diarizer = SpeakerDiarizer()
+    let chunk = RecordedAudioChunk(fileURL: realWav, offsetSeconds: 0, durationSeconds: 11.0)
+    let liveResult = try await diarizer.diarize(chunks: [chunk])
+    // Bei synthetischem Stille-/Sinuston darf CoreML sauber ohne Fehler durchlaufen und Modelle wieder entladen.
+    #expect(liveResult.speakers.count <= 3)
+}
+
+private func writeSynthetic16kMonoWAV(to url: URL, durationSeconds: Double) throws {
+    let sampleRate: UInt32 = 16_000
+    let numSamples = Int(Double(sampleRate) * durationSeconds)
+    let dataSize = UInt32(numSamples * 2)
+    var wav = Data(capacity: 44 + Int(dataSize))
+    func appendLE<T: FixedWidthInteger>(_ value: T) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+    }
+    wav.append(contentsOf: "RIFF".utf8)
+    appendLE(UInt32(36) + dataSize)
+    wav.append(contentsOf: "WAVEfmt ".utf8)
+    appendLE(UInt32(16))
+    appendLE(UInt16(1))
+    appendLE(UInt16(1))
+    appendLE(sampleRate)
+    appendLE(sampleRate * 2)
+    appendLE(UInt16(2))
+    appendLE(UInt16(16))
+    wav.append(contentsOf: "data".utf8)
+    appendLE(dataSize)
+    wav.append(Data(count: Int(dataSize)))
+    try wav.write(to: url, options: .atomic)
 }

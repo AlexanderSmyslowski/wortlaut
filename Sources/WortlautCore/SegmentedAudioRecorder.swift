@@ -58,6 +58,7 @@ public struct CompletedMeetingSession: Identifiable, Equatable, Sendable {
     public let startedAt: Date
     public let totalDurationSeconds: TimeInterval
     public let consentConfirmed: Bool
+    public let enableSpeakerDiarization: Bool
     public let chunks: [RecordedAudioChunk]
     public let markers: [MeetingMarker]
 
@@ -67,6 +68,7 @@ public struct CompletedMeetingSession: Identifiable, Equatable, Sendable {
         startedAt: Date,
         totalDurationSeconds: TimeInterval,
         consentConfirmed: Bool,
+        enableSpeakerDiarization: Bool = false,
         chunks: [RecordedAudioChunk],
         markers: [MeetingMarker]
     ) {
@@ -75,6 +77,7 @@ public struct CompletedMeetingSession: Identifiable, Equatable, Sendable {
         self.startedAt = startedAt
         self.totalDurationSeconds = max(0, totalDurationSeconds)
         self.consentConfirmed = consentConfirmed
+        self.enableSpeakerDiarization = enableSpeakerDiarization
         self.chunks = chunks
         self.markers = markers
     }
@@ -126,6 +129,7 @@ public final class SegmentedAudioRecorder {
     private var sessionDirectoryURL: URL?
     private var sessionStartedAt: Date?
     private var consentConfirmed: Bool = false
+    private var diarizationEnabledForSession: Bool = false
     private var completedChunks: [RecordedAudioChunk] = []
     private var accumulatedDurationSeconds: TimeInterval = 0
 
@@ -201,7 +205,7 @@ public final class SegmentedAudioRecorder {
     }
 
     /// Startet eine neue, geschützte Besprechungsaufnahme (erfordert explizite Einwilligungsbestätigung).
-    public func startSession(consentConfirmed: Bool) async throws {
+    public func startSession(consentConfirmed: Bool, enableSpeakerDiarization: Bool = false) async throws {
         guard consentConfirmed else {
             throw MeetingRecordingError.consentRequired
         }
@@ -230,6 +234,7 @@ public final class SegmentedAudioRecorder {
         self.sessionDirectoryURL = rootDir
         self.sessionStartedAt = Date()
         self.consentConfirmed = true
+        self.diarizationEnabledForSession = enableSpeakerDiarization
         self.completedChunks = []
         self.accumulatedDurationSeconds = 0
         self.chunkCounter = 0
@@ -377,6 +382,7 @@ public final class SegmentedAudioRecorder {
         let savedMarkers = markers
         let totalDuration = accumulatedDurationSeconds
         let confirmed = consentConfirmed
+        let diarizationFlag = diarizationEnabledForSession
 
         cleanupActiveState(removeDirectory: false)
 
@@ -394,6 +400,7 @@ public final class SegmentedAudioRecorder {
             startedAt: startedAt,
             totalDurationSeconds: totalDuration,
             consentConfirmed: confirmed,
+            enableSpeakerDiarization: diarizationFlag,
             chunks: chunks,
             markers: savedMarkers
         )
@@ -545,6 +552,7 @@ public final class SegmentedAudioRecorder {
         sessionDirectoryURL = nil
         sessionStartedAt = nil
         consentConfirmed = false
+        diarizationEnabledForSession = false
         completedChunks = []
         accumulatedDurationSeconds = 0
         chunkCounter = 0

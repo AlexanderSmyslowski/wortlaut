@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import WortlautCore
+import WortlautDiarization
 
 private struct MarkdownDocumentExport: Transferable {
     let filename: String
@@ -16,12 +17,87 @@ private struct MarkdownDocumentExport: Transferable {
     }
 }
 
+private struct IOSLabelRenameRow: View {
+    let prefix: String
+    let currentValue: String
+    let placeholder: String
+    let accessibilityTitle: String
+    let onCommit: (String) -> Void
+
+    @State private var draft: String
+    @FocusState private var isFocused: Bool
+
+    init(
+        prefix: String,
+        currentValue: String,
+        placeholder: String,
+        accessibilityTitle: String,
+        onCommit: @escaping (String) -> Void
+    ) {
+        self.prefix = prefix
+        self.currentValue = currentValue
+        self.placeholder = placeholder
+        self.accessibilityTitle = accessibilityTitle
+        self.onCommit = onCommit
+        self._draft = State(initialValue: currentValue)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(prefix)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .leading)
+                .lineLimit(1)
+            TextField(placeholder, text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFocused)
+                .submitLabel(.done)
+                .frame(minHeight: 44)
+                .accessibilityLabel(accessibilityTitle)
+                .onSubmit { commit() }
+                .onChange(of: isFocused) { oldVal, newVal in
+                    if oldVal && !newVal { commit() }
+                }
+                .onChange(of: currentValue) { _, newVal in
+                    if !isFocused && draft != newVal {
+                        draft = newVal
+                    }
+                }
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != currentValue {
+                Button {
+                    isFocused = false
+                    commit()
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel("Umbenennung übernehmen")
+            }
+        }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            draft = currentValue
+            return
+        }
+        guard trimmed != currentValue else { return }
+        onCommit(trimmed)
+    }
+}
+
 struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
     @State private var showClearHistoryConfirm = false
     @State private var showCancelMeetingConfirm = false
     @State private var showRenameSections = false
+    @State private var showRenameSpeakers = false
     @State private var focusedResultID: UUID?
     @FocusState private var isTranscriptFocused: Bool
 
@@ -288,11 +364,13 @@ struct IOSTranscribeView: View {
                     Text(appState.currentJobName ?? "Aufnahme")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(appState.meetingProgressTotal > 1
-                         ? "Transkribiert offline Abschnitt \(appState.meetingProgressCurrent) von \(appState.meetingProgressTotal) …"
-                         : (appState.queuedCount > 0
-                            ? "Transkribiert offline … noch \(appState.queuedCount) in Warteschlange"
-                            : "Transkribiert offline auf diesem iPhone …"))
+                    Text(appState.isDiarizingMeeting
+                         ? "Ordnet Sprecher lokal auf diesem iPhone zu …"
+                         : (appState.meetingProgressTotal > 1
+                            ? "Transkribiert offline Abschnitt \(appState.meetingProgressCurrent) von \(appState.meetingProgressTotal) …"
+                            : (appState.queuedCount > 0
+                               ? "Transkribiert offline … noch \(appState.queuedCount) in Warteschlange"
+                               : "Transkribiert offline auf diesem iPhone …")))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -322,9 +400,25 @@ struct IOSTranscribeView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
+                Toggle(isOn: $appState.isSpeakerDiarizationEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sprechertrennung (Beta, lokal)")
+                            .font(.subheadline)
+                        Text("Ordnet Beiträge lokal anonymen Sprechern (Sprecher 1, 2 …) zu. Keine Stimmprofile, kein Netzwerk.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!SpeakerDiarizer.areBundledModelsAvailable())
+                .frame(minHeight: 44)
+
                 Toggle(isOn: $appState.meetingConsentConfirmed) {
-                    Text("Alle Anwesenden sind mit der lokalen Aufnahme einverstanden.")
-                        .font(.subheadline)
+                    Text(
+                        appState.isSpeakerDiarizationEnabled
+                            ? "Alle Anwesenden sind mit der lokalen Aufnahme und der rein lokalen Sprecherzuordnung (ohne Stimmprofile) einverstanden."
+                            : "Alle Anwesenden sind mit der lokalen Aufnahme einverstanden."
+                    )
+                    .font(.subheadline)
                 }
                 .frame(minHeight: 44)
 
@@ -529,26 +623,47 @@ struct IOSTranscribeView: View {
 
             Divider()
 
+            if let proto = result.meetingProtocol, !proto.speakers.isEmpty {
+                DisclosureGroup("Sprecher umbenennen (\(proto.speakers.count))", isExpanded: $showRenameSpeakers) {
+                    VStack(spacing: 8) {
+                        ForEach(Array(proto.speakers.enumerated()), id: \.element.id) { idx, speaker in
+                            IOSLabelRenameRow(
+                                prefix: "Sprecher \(idx + 1)",
+                                currentValue: speaker.displayName,
+                                placeholder: "Name (z. B. Alexander)",
+                                accessibilityTitle: "Name für Sprecher \(idx + 1)",
+                                onCommit: { newName in
+                                    appState.renameMeetingSpeaker(
+                                        resultID: result.id,
+                                        speakerID: speaker.id,
+                                        newName: newName
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+                .font(.footnote.weight(.medium))
+            }
+
             if let proto = result.meetingProtocol, !proto.sections.isEmpty {
                 DisclosureGroup("Abschnitte umbenennen (\(proto.sections.count))", isExpanded: $showRenameSections) {
                     VStack(spacing: 8) {
                         ForEach(proto.sections) { section in
-                            HStack(spacing: 8) {
-                                Text(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 48, alignment: .leading)
-                                TextField(
-                                    "Abschnittstitel",
-                                    text: Binding(
-                                        get: { section.title },
-                                        set: { appState.renameMeetingSection(resultID: result.id, sectionID: section.id, newTitle: $0) }
+                            IOSLabelRenameRow(
+                                prefix: MeetingProtocol.formatTimestamp(section.startOffsetSeconds),
+                                currentValue: section.title,
+                                placeholder: "Abschnittstitel",
+                                accessibilityTitle: "Titel für Abschnitt ab \(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))",
+                                onCommit: { newTitle in
+                                    appState.renameMeetingSection(
+                                        resultID: result.id,
+                                        sectionID: section.id,
+                                        newTitle: newTitle
                                     )
-                                )
-                                .textFieldStyle(.roundedBorder)
-                                .frame(minHeight: 44)
-                                .accessibilityLabel("Titel für Abschnitt ab \(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))")
-                            }
+                                }
+                            )
                         }
                     }
                     .padding(.top, 6)

@@ -10,6 +10,7 @@ let package = Package(
     ],
     products: [
         .library(name: "WortlautCore", targets: ["WortlautCore"]),
+        .library(name: "WortlautDiarization", targets: ["WortlautDiarization"]),
         .executable(name: "WortlautMac", targets: ["WortlautMac"]),
     ],
     targets: [
@@ -17,14 +18,22 @@ let package = Package(
             name: "WortlautCore",
             path: "Sources/WortlautCore"
         ),
+        .target(
+            name: "WortlautDiarization",
+            dependencies: ["WortlautCore"],
+            path: "Sources/WortlautDiarization",
+            resources: [
+                .copy("Resources/Diarization"),
+            ]
+        ),
         .executableTarget(
             name: "WortlautMac",
-            dependencies: ["WortlautCore"],
+            dependencies: ["WortlautCore", "WortlautDiarization"],
             path: "Sources/WortlautMac"
         ),
         .testTarget(
             name: "WortlautCoreTests",
-            dependencies: ["WortlautCore"],
+            dependencies: ["WortlautCore", "WortlautDiarization"],
             path: "Tests/WortlautCoreTests"
         ),
     ]

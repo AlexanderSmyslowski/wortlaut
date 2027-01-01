@@ -3,6 +3,62 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WortlautCore
 
+private struct MacLabelRenameRow: View {
+    let prefix: String
+    let currentValue: String
+    let placeholder: String
+    let onCommit: (String) -> Void
+
+    @State private var draft: String
+    @FocusState private var isFocused: Bool
+
+    init(prefix: String, currentValue: String, placeholder: String, onCommit: @escaping (String) -> Void) {
+        self.prefix = prefix
+        self.currentValue = currentValue
+        self.placeholder = placeholder
+        self.onCommit = onCommit
+        self._draft = State(initialValue: currentValue)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(prefix)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+                .lineLimit(1)
+            TextField(placeholder, text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .focused($isFocused)
+                .onSubmit { commit() }
+                .onChange(of: isFocused) { oldVal, newVal in
+                    if oldVal && !newVal { commit() }
+                }
+                .onChange(of: currentValue) { _, newVal in
+                    if !isFocused && draft != newVal { draft = newVal }
+                }
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines) != currentValue {
+                Button("Übernehmen") {
+                    isFocused = false
+                    commit()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func commit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            draft = currentValue
+            return
+        }
+        guard trimmed != currentValue else { return }
+        onCommit(trimmed)
+    }
+}
+
 struct TranscribeView: View {
     @Bindable var state: AppState
     @State private var isDropTargeted = false
@@ -10,6 +66,7 @@ struct TranscribeView: View {
     @State private var showClearHistoryConfirm = false
     @State private var showCancelMeetingConfirm = false
     @State private var showRenameSections = false
+    @State private var showRenameSpeakers = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -37,6 +94,13 @@ struct TranscribeView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            } else if let notice = state.meetingStatusMessage {
+                Text(notice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
             if let historyErr = state.historyLoadError {
@@ -170,20 +234,47 @@ struct TranscribeView: View {
         VStack(alignment: .leading, spacing: 10) {
             switch state.meetingPhase {
             case .idle:
-                HStack(spacing: 12) {
-                    Toggle("Alle Anwesenden sind mit der lokalen Aufnahme einverstanden", isOn: $state.meetingConsentConfirmed)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Toggle(
+                            "Sprechertrennung (Beta, lokal, ohne Stimmprofile)",
+                            isOn: Binding(
+                                get: { state.isSpeakerDiarizationEnabled && state.isSpeakerDiarizationSupportedForCurrentEngine },
+                                set: { state.setSpeakerDiarizationEnabled($0) }
+                            )
+                        )
+                        .font(.callout)
+                        .disabled(!state.isSpeakerDiarizationSupportedForCurrentEngine)
+
+                        if state.engineBackend != .whisperBlood {
+                            Text("Erfordert Zeitstempel (verfügbar mit whisper.blood unter Integration).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+
+                    HStack(spacing: 12) {
+                        let diarizationActive = state.isSpeakerDiarizationEnabled && state.isSpeakerDiarizationSupportedForCurrentEngine
+                        Toggle(
+                            diarizationActive
+                                ? "Alle Anwesenden sind mit der lokalen Aufnahme und der rein lokalen Sprecherzuordnung (ohne Stimmprofile) einverstanden"
+                                : "Alle Anwesenden sind mit der lokalen Aufnahme einverstanden",
+                            isOn: $state.meetingConsentConfirmed
+                        )
                         .font(.callout)
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        state.startMeetingRecording()
-                    } label: {
-                        Label("Besprechung starten", systemImage: "record.circle")
+                        Button {
+                            state.startMeetingRecording()
+                        } label: {
+                            Label("Besprechung starten", systemImage: "record.circle")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .disabled(!state.meetingConsentConfirmed || state.isTranscribing)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .disabled(!state.meetingConsentConfirmed || state.isTranscribing)
                 }
 
             case .starting:
@@ -345,9 +436,11 @@ struct TranscribeView: View {
             if state.isTranscribing {
                 ProgressView()
                     .controlSize(.regular)
-                Text(state.meetingProgressTotal > 1
-                     ? "Transkribiert Abschnitt \(state.meetingProgressCurrent) von \(state.meetingProgressTotal)…"
-                     : "Transkribiert \(state.activeFileName ?? "Aufnahme")…")
+                Text(state.isDiarizingMeeting
+                     ? "Ordnet Sprecher lokal zu…"
+                     : (state.meetingProgressTotal > 1
+                        ? "Transkribiert Abschnitt \(state.meetingProgressCurrent) von \(state.meetingProgressTotal)…"
+                        : "Transkribiert \(state.activeFileName ?? "Aufnahme")…"))
                     .font(.body)
                     .foregroundStyle(.secondary)
             } else {
@@ -459,24 +552,45 @@ struct TranscribeView: View {
                             .monospacedDigit()
                     }
 
+                    if let proto = result.meetingProtocol, !proto.speakers.isEmpty {
+                        DisclosureGroup("Sprecher umbenennen (\(proto.speakers.count))", isExpanded: $showRenameSpeakers) {
+                            VStack(spacing: 6) {
+                                ForEach(Array(proto.speakers.enumerated()), id: \.element.id) { idx, speaker in
+                                    MacLabelRenameRow(
+                                        prefix: "Sprecher \(idx + 1)",
+                                        currentValue: speaker.displayName,
+                                        placeholder: "Name (z. B. Alexander)",
+                                        onCommit: { newName in
+                                            state.renameMeetingSpeaker(
+                                                resultID: result.id,
+                                                speakerID: speaker.id,
+                                                newName: newName
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.callout)
+                    }
+
                     if let proto = result.meetingProtocol, !proto.sections.isEmpty {
                         DisclosureGroup("Abschnitte umbenennen (\(proto.sections.count))", isExpanded: $showRenameSections) {
                             VStack(spacing: 6) {
                                 ForEach(proto.sections) { section in
-                                    HStack(spacing: 8) {
-                                        Text(MeetingProtocol.formatTimestamp(section.startOffsetSeconds))
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 48, alignment: .leading)
-                                        TextField(
-                                            "Abschnittstitel",
-                                            text: Binding(
-                                                get: { section.title },
-                                                set: { state.renameMeetingSection(resultID: result.id, sectionID: section.id, newTitle: $0) }
+                                    MacLabelRenameRow(
+                                        prefix: MeetingProtocol.formatTimestamp(section.startOffsetSeconds),
+                                        currentValue: section.title,
+                                        placeholder: "Abschnittstitel",
+                                        onCommit: { newTitle in
+                                            state.renameMeetingSection(
+                                                resultID: result.id,
+                                                sectionID: section.id,
+                                                newTitle: newTitle
                                             )
-                                        )
-                                        .textFieldStyle(.roundedBorder)
-                                    }
+                                        }
+                                    )
                                 }
                             }
                             .padding(.top, 4)

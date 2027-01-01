@@ -29,6 +29,9 @@ swift build -c release --product WortlautMac
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 cp "$ROOT_DIR/.build/release/WortlautMac" "$CONTENTS/MacOS/Wortlaut"
 chmod +x "$CONTENTS/MacOS/Wortlaut"
+if [ -d "$ROOT_DIR/.build/release/Wortlaut_WortlautDiarization.bundle" ]; then
+    cp -R "$ROOT_DIR/.build/release/Wortlaut_WortlautDiarization.bundle" "$CONTENTS/Resources/Wortlaut_WortlautDiarization.bundle"
+fi
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -52,7 +55,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key>
     <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>8</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
