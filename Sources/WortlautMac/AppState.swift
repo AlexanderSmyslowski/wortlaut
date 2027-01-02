@@ -74,7 +74,13 @@ final class AppState {
     var translateToEnglish: Bool = false
 
     // Live-Aufnahme & Besprechungs-Modus
-    var recordingMode: RecordingMode = .quickDictation
+    var recordingMode: RecordingMode = .quickDictation {
+        didSet {
+            if oldValue != recordingMode {
+                pendingLearnedSuggestions = []
+            }
+        }
+    }
     var meetingConsentConfirmed: Bool = false
     /// Optionale Offline-Sprechertrennung (Beta, Standard: AUS) ausschließlich im Besprechungs-Modus mit Apple On-Device oder whisper.blood.
     var isSpeakerDiarizationEnabled: Bool = false
@@ -196,9 +202,19 @@ final class AppState {
         isRecording || isStartingRecording || meetingPhase != .idle
     }
 
+    var visibleHistory: [TranscriptionResult] {
+        switch recordingMode {
+        case .quickDictation:
+            return history.filter { !$0.isMeetingProtocol }
+        case .meeting:
+            return history.filter { $0.isMeetingProtocol }
+        }
+    }
+
     var selectedResult: TranscriptionResult? {
-        guard let id = selectedResultID else { return history.first }
-        return history.first(where: { $0.id == id }) ?? history.first
+        let pool = visibleHistory
+        guard let id = selectedResultID else { return pool.first }
+        return pool.first(where: { $0.id == id }) ?? pool.first
     }
 
     var apiEndpointURLString: String {
@@ -824,6 +840,9 @@ final class AppState {
                     result.sourceName = TranscriptionResult.recordingDisplayTitle(for: result.createdAt)
                 }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
+                if !self.isAnyRecordingBusy {
+                    self.recordingMode = .quickDictation
+                }
                 let savedIDs = self.recordCompletedResult(result, selectIfNew: true)
                 if next.removeParent {
                     if savedIDs.contains(result.id) {
@@ -1013,6 +1032,9 @@ final class AppState {
                 )
 
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
+                if !self.isAnyRecordingBusy {
+                    self.recordingMode = .meeting
+                }
                 // WAV-Chunks erst löschen, wenn exakt dieses Protokoll (`result.id`) nachweislich lokal gespeichert wurde.
                 let savedIDs = self.recordCompletedResult(result, selectIfNew: true)
                 if savedIDs.contains(result.id) {
@@ -1169,9 +1191,22 @@ final class AppState {
         persistHistoryNow()
     }
 
-    func clearHistory() {
-        guard !history.isEmpty else { return }
-        historySyncState.clearAll()
+    func clearHistory(for mode: RecordingMode? = nil) {
+        let targets: [TranscriptionResult]
+        if let mode {
+            targets = history.filter { mode == .meeting ? $0.isMeetingProtocol : !$0.isMeetingProtocol }
+        } else {
+            targets = history
+        }
+        guard !targets.isEmpty else { return }
+        if mode == nil {
+            historySyncState.clearAll()
+        } else {
+            for item in targets {
+                historySyncState.delete(id: item.id)
+            }
+        }
+        pendingLearnedSuggestions = []
         applyHistoryStateToUI(selectNewestIfAdded: false)
         persistHistoryNow()
     }

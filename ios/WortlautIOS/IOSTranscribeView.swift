@@ -122,25 +122,27 @@ struct IOSTranscribeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                controlsBar
-                Divider()
+            contentArea
+                .navigationTitle("Transkribieren")
+                .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        controlsBar
+                        Divider()
 
-                if let error = appState.errorMessage {
-                    messageBanner(text: error, isError: true) {
-                        appState.errorMessage = nil
+                        if let error = appState.errorMessage {
+                            messageBanner(text: error, isError: true) {
+                                appState.errorMessage = nil
+                            }
+                        } else if let status = appState.statusMessage {
+                            messageBanner(text: status, isError: false) {
+                                appState.statusMessage = nil
+                            }
+                        }
                     }
-                } else if let status = appState.statusMessage {
-                    messageBanner(text: status, isError: false) {
-                        appState.statusMessage = nil
-                    }
+                    .background(.bar)
                 }
-
-                contentArea
-            }
-            .navigationTitle("Transkribieren")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+                .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showFileImporter = true
@@ -212,18 +214,23 @@ struct IOSTranscribeView: View {
                 }
             }
             .confirmationDialog(
-                "Gesamten Verlauf löschen?",
+                appState.recordingMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
                 isPresented: $showClearHistoryConfirm,
                 titleVisibility: .visible
             ) {
-                Button("Verlauf löschen", role: .destructive) {
+                Button(appState.recordingMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
+                    draftDirty = false
                     focusedResultID = nil
                     isTranscriptFocused = false
-                    appState.clearHistory()
+                    appState.clearHistory(for: appState.recordingMode)
                 }
                 Button("Abbrechen", role: .cancel) {}
             } message: {
-                Text("Alle lokal gespeicherten Transkripte auf diesem iPhone werden entfernt.")
+                Text(
+                    appState.recordingMode == .meeting
+                        ? "Alle gespeicherten Besprechungsprotokolle auf diesem iPhone werden entfernt. Kurzdiktate bleiben erhalten."
+                        : "Alle gespeicherten Kurzdiktate auf diesem iPhone werden entfernt. Besprechungsprotokolle bleiben erhalten."
+                )
             }
             .confirmationDialog(
                 "Laufende Besprechung verwerfen?",
@@ -282,7 +289,6 @@ struct IOSTranscribeView: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 4)
-        .background(Color(.secondarySystemGroupedBackground))
     }
 
     private func messageBanner(text: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {
@@ -350,7 +356,7 @@ struct IOSTranscribeView: View {
                 }
             }
 
-            if !appState.failedMeetingSessions.isEmpty {
+            if appState.recordingMode == .meeting && !appState.failedMeetingSessions.isEmpty {
                 Section {
                     ForEach(appState.failedMeetingSessions) { savedSession in
                         savedMeetingRetryCard(savedSession)
@@ -358,7 +364,7 @@ struct IOSTranscribeView: View {
                 }
             }
 
-            if !appState.failedRecordingJobs.isEmpty {
+            if appState.recordingMode == .quickDictation && !appState.failedRecordingJobs.isEmpty {
                 Section {
                     ForEach(appState.failedRecordingJobs) { savedJob in
                         savedRecordingRetryCard(savedJob)
@@ -366,19 +372,23 @@ struct IOSTranscribeView: View {
                 }
             }
 
-            Section {
-                if let current = appState.selectedResult {
+            if let current = appState.selectedResult {
+                Section {
                     resultCard(current)
-                } else if !appState.isTranscribing {
+                }
+            } else if appState.recordingMode == .quickDictation && !appState.isTranscribing {
+                Section {
                     emptyStateCard
                 }
             }
 
-            if !appState.results.isEmpty {
+            if !appState.visibleResults.isEmpty {
                 historySection
             }
         }
+        .id(appState.recordingMode)
         .listStyle(.insetGrouped)
+        .contentMargins(.top, 12, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -430,9 +440,11 @@ struct IOSTranscribeView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Sprechertrennung (Beta, lokal)")
                             .font(.subheadline)
-                        Text("Ordnet Beiträge lokal anonymen Sprechern (Sprecher 1, 2 …) zu. Keine Stimmprofile, kein Netzwerk.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Ordnet Beiträge lokal anonymen Sprechern zu – ohne Stimmprofile, ohne Netzwerk.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .disabled(!SpeakerDiarizer.areBundledModelsAvailable())
@@ -445,12 +457,14 @@ struct IOSTranscribeView: View {
                             : "Alle Anwesenden sind mit der lokalen Aufnahme einverstanden."
                     )
                     .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minHeight: 44)
 
                 Toggle(isOn: $appState.keepScreenAwakeDuringMeeting) {
                     Text("Bildschirm während der Aufnahme aktiv halten")
                         .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minHeight: 44)
             }
@@ -827,13 +841,11 @@ struct IOSTranscribeView: View {
 
     private var historySection: some View {
         Section {
-            ForEach(appState.results) { item in
+            ForEach(appState.visibleResults) { item in
                 Button {
                     if let editingID = focusedResultID ?? (isTranscriptFocused ? appState.selectedResult?.id : nil),
                        editingID != item.id {
-                        focusedResultID = nil
-                        isTranscriptFocused = false
-                        appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
+                        commitAndFinishEditing(editingID: editingID, allowAutoCopy: true)
                     } else {
                         focusedResultID = nil
                         isTranscriptFocused = false
@@ -864,6 +876,7 @@ struct IOSTranscribeView: View {
                 .buttonStyle(.plain)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button(role: .destructive) {
+                        draftDirty = false
                         focusedResultID = nil
                         isTranscriptFocused = false
                         appState.deleteResult(id: item.id)
@@ -874,9 +887,13 @@ struct IOSTranscribeView: View {
             }
         } header: {
             HStack {
-                Text("Verlauf (\(appState.results.count))")
+                Text(
+                    appState.recordingMode == .meeting
+                        ? "Besprechungen (\(appState.visibleResults.count))"
+                        : "Verlauf (\(appState.visibleResults.count))"
+                )
                 Spacer()
-                Button("Verlauf leeren") {
+                Button(appState.recordingMode == .meeting ? "Leeren" : "Verlauf leeren") {
                     showClearHistoryConfirm = true
                 }
                 .font(.footnote)

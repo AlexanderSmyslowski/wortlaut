@@ -160,7 +160,7 @@ struct TranscribeView: View {
 
             recordingBar
 
-            if !state.failedQuickRecordings.isEmpty {
+            if state.recordingMode == .quickDictation && !state.failedQuickRecordings.isEmpty {
                 ForEach(state.failedQuickRecordings) { rec in
                     HStack(spacing: 12) {
                         Text("Gesicherte Aufnahme (\(TranscriptionResult.recordingDisplayTitle(for: rec.createdAt))) bereit.")
@@ -180,7 +180,7 @@ struct TranscribeView: View {
                 }
             }
 
-            if !state.failedMeetingSessions.isEmpty {
+            if state.recordingMode == .meeting && !state.failedMeetingSessions.isEmpty {
                 ForEach(state.failedMeetingSessions) { session in
                     HStack(spacing: 12) {
                         Text("Gesicherte Besprechung (\(MeetingProtocol.formatTimestamp(session.totalDurationSeconds))) bereit.")
@@ -202,7 +202,7 @@ struct TranscribeView: View {
 
             dropZone
 
-            if !state.history.isEmpty {
+            if !state.visibleHistory.isEmpty {
                 Divider()
                 resultArea
             }
@@ -553,7 +553,11 @@ struct TranscribeView: View {
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Verlauf (\(state.history.count))")
+                    Text(
+                        state.recordingMode == .meeting
+                            ? "Besprechungen (\(state.visibleHistory.count))"
+                            : "Verlauf (\(state.visibleHistory.count))"
+                    )
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -565,7 +569,7 @@ struct TranscribeView: View {
                     .foregroundStyle(.secondary)
                 }
 
-                List(state.history, selection: $state.selectedResultID) { item in
+                List(state.visibleHistory, selection: $state.selectedResultID) { item in
                     HStack(spacing: 6) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.sourceName)
@@ -595,16 +599,20 @@ struct TranscribeView: View {
             }
             .frame(width: 230)
             .confirmationDialog(
-                "Gesamten Verlauf löschen?",
+                state.recordingMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
                 isPresented: $showClearHistoryConfirm,
                 titleVisibility: .visible
             ) {
-                Button("Verlauf löschen", role: .destructive) {
-                    state.clearHistory()
+                Button(state.recordingMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
+                    state.clearHistory(for: state.recordingMode)
                 }
                 Button("Abbrechen", role: .cancel) {}
             } message: {
-                Text("Die gespeicherten Transkripte werden entfernt.")
+                Text(
+                    state.recordingMode == .meeting
+                        ? "Alle gespeicherten Besprechungsprotokolle werden entfernt. Kurzdiktate bleiben erhalten."
+                        : "Alle gespeicherten Kurzdiktate werden entfernt. Besprechungsprotokolle bleiben erhalten."
+                )
             }
 
             if let result = state.selectedResult {

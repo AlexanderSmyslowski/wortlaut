@@ -83,7 +83,13 @@ final class IOSAppState {
         }
     }
 
-    var recordingMode: RecordingMode = .quickDictation
+    var recordingMode: RecordingMode = .quickDictation {
+        didSet {
+            if oldValue != recordingMode {
+                pendingLearnedSuggestions = []
+            }
+        }
+    }
     /// Wird vor jeder neuen Besprechung bewusst bestätigt und danach wieder zurückgesetzt (DSGVO / § 201 StGB).
     var meetingConsentConfirmed: Bool = false
     var meetingPhase: MeetingRecorderPhase = .idle
@@ -164,11 +170,22 @@ final class IOSAppState {
     private var historySaveTask: Task<Void, Never>?
     private var hasPendingHistorySave: Bool = false
 
+    /// Einträge passend zum aktuell gewählten Modus (Kurzdiktate und Besprechungsprotokolle sauber getrennt).
+    var visibleResults: [TranscriptionResult] {
+        switch recordingMode {
+        case .quickDictation:
+            return results.filter { !$0.isMeetingProtocol }
+        case .meeting:
+            return results.filter { $0.isMeetingProtocol }
+        }
+    }
+
     var selectedResult: TranscriptionResult? {
-        if let id = selectedResultID, let found = results.first(where: { $0.id == id }) {
+        let pool = visibleResults
+        if let id = selectedResultID, let found = pool.first(where: { $0.id == id }) {
             return found
         }
-        return results.first
+        return pool.first
     }
 
     var isRecordingBusy: Bool {
@@ -597,12 +614,30 @@ final class IOSAppState {
         persistHistoryNow()
     }
 
-    func clearHistory() {
-        guard !results.isEmpty else { return }
-        editedTextPendingAutoCopyByResultID.removeAll()
-        copiedResultID = nil
-        autoCopiedToastMessage = nil
-        historySyncState.clearAll()
+    func clearHistory(for mode: RecordingMode? = nil) {
+        let targets: [TranscriptionResult]
+        if let mode {
+            targets = results.filter { mode == .meeting ? $0.isMeetingProtocol : !$0.isMeetingProtocol }
+        } else {
+            targets = results
+        }
+        guard !targets.isEmpty else { return }
+        if mode == nil {
+            editedTextPendingAutoCopyByResultID.removeAll()
+            copiedResultID = nil
+            autoCopiedToastMessage = nil
+            historySyncState.clearAll()
+        } else {
+            for item in targets {
+                editedTextPendingAutoCopyByResultID.removeValue(forKey: item.id)
+                if copiedResultID == item.id {
+                    copiedResultID = nil
+                    autoCopiedToastMessage = nil
+                }
+                historySyncState.delete(id: item.id)
+            }
+        }
+        pendingLearnedSuggestions = []
         applyHistoryStateToUI(selectNewestIfAdded: false)
         persistHistoryNow()
     }
@@ -1207,6 +1242,9 @@ final class IOSAppState {
                     inbox.removeItem(at: orig)
                     self.activeInboxPaths.remove(orig.standardizedFileURL.path)
                 }
+                if !self.isRecordingBusy {
+                    self.recordingMode = .quickDictation
+                }
                 self.historySyncState.upsert(result)
                 self.historySyncState.trimLocalEntries(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
                 self.originalTextByResultID[result.id] = result.text
@@ -1382,6 +1420,9 @@ final class IOSAppState {
                     meetingProtocol: proto
                 )
 
+                if !self.isRecordingBusy {
+                    self.recordingMode = .meeting
+                }
                 self.historySyncState.upsert(result)
                 self.historySyncState.trimLocalEntries(maxEntries: TranscriptHistoryStore.defaultMaxEntries)
                 self.originalTextByResultID[result.id] = result.text
