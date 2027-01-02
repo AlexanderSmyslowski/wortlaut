@@ -781,9 +781,7 @@ final class AppState {
     }
 
     private func storeFailedQuickRecording(wavURL: URL, autoCopy: Bool) {
-        if failedQuickRecordings.count >= 5, let oldest = failedQuickRecordings.first {
-            discardFailedQuickRecording(id: oldest.id)
-        }
+        // Aufnahmen niemals ungefragt verwerfen – Nutzer entscheidet selbst über Wiederholen oder Verwerfen.
         failedQuickRecordings.append(
             FailedQuickRecording(id: UUID(), wavURL: wavURL, createdAt: Date(), autoCopy: autoCopy)
         )

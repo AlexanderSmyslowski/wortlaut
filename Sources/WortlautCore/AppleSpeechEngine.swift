@@ -136,7 +136,7 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         guard let recognizer = SFSpeechRecognizer(locale: locale(for: language)) else {
             return false
         }
-        return recognizer.supportsOnDeviceRecognition
+        return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
     }
 
     public func ensureAuthorization() async -> Bool {
@@ -182,7 +182,7 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
     /// Öffnet die Eingabedatei einmalig per `O_NOFOLLOW`, prüft `fstat` (reguläre Datei, Größenlimit)
     /// und legt eine private Kopie im geschützten Temp-Verzeichnis an, damit kein TOCTOU-Dateiaustausch möglich ist.
     private static func stageLocalAudioFile(_ url: URL, extension ext: String) throws -> (stagedURL: URL, cleanupDir: URL) {
-        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else {
             if errno == ELOOP {
                 throw TranscriptionError.unsupportedInput("Symbolische Links sind aus Sicherheitsgründen nicht erlaubt.")
