@@ -5,11 +5,13 @@ set -eu
 # Standard: lokale Ad-hoc-Signatur.
 # Optional für iCloud-KVS-Sync (Mac ↔ iPhone) mit eigenem Apple-Developer-Team:
 #   WORTLAUT_BUNDLE_ID=de.commcats.wortlaut.mac \
-#   WORTLAUT_SIGN_IDENTITY="Apple Development: ..." \
+#   WORTLAUT_SIGN_IDENTITY="Developer ID Application: ..." \
 #   WORTLAUT_TEAM_ID=XXXXXXXXXX \
 #   WORTLAUT_KVS_ID=XXXXXXXXXX.de.commcats.wortlaut.ios \
 #   WORTLAUT_PROVISIONING_PROFILE=/pfad/zur/profil.provisionprofile \
-#   sh scripts/build-app.sh
+#   sh scripts/build-app.sh --verify-launch
+# Mit `--verify-launch` (oder `WORTLAUT_VERIFY_LAUNCH=1`) startet das Skript das gebaute Bundle
+# lokal per `open -n -g`, prüft nach 2 Sekunden auf AMFI-/Startfehler und beendet nur die eigene PID.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
@@ -23,6 +25,19 @@ SIGN_KEYCHAIN="${WORTLAUT_KEYCHAIN:-}"
 PROVISIONING_PROFILE="${WORTLAUT_PROVISIONING_PROFILE:-}"
 TEAM_ID="${WORTLAUT_TEAM_ID:-}"
 KVS_ID="${WORTLAUT_KVS_ID:-}"
+VERIFY_LAUNCH="${WORTLAUT_VERIFY_LAUNCH:-0}"
+
+for arg in "$@"; do
+    case "$arg" in
+        --verify-launch)
+            VERIFY_LAUNCH=1
+            ;;
+        *)
+            echo "Unbekannte Option: $arg (erlaubt: --verify-launch)" >&2
+            exit 2
+            ;;
+    esac
+done
 
 cd "$ROOT_DIR"
 swift build -c release --product WortlautMac
@@ -161,3 +176,57 @@ os.replace(stage_dir, app_dir)
 PY
 
 echo "Fertig: $APP_DIR (Bundle-ID: $BUNDLE_ID, Signatur: $SIGN_IDENTITY)"
+
+if [ "$VERIFY_LAUNCH" = "1" ]; then
+    if [ "${CI:-}" = "true" ] || [ "$(launchctl managername 2>/dev/null || true)" != "Aqua" ]; then
+        echo "Hinweis: --verify-launch ohne lokale GUI-Sitzung übersprungen."
+        exit 0
+    fi
+    PROBE_ID="wortlaut-probe-$$-$(date +%s)"
+    echo "Startprüfung: öffne $APP_DIR (2 s AMFI-/Echtstart-Check)…"
+    if ! open -n -g "$APP_DIR" --args --wortlaut-launch-probe="$PROBE_ID"; then
+        echo "FEHLER: $APP_DIR konnte nicht gestartet werden (Signatur / Provisioning-Profil / AMFI prüfen)." >&2
+        exit 1
+    fi
+    python3 - "$APP_DIR" "$PROBE_ID" <<'PY'
+import os, signal, subprocess, sys, time
+
+app_dir, probe_id = sys.argv[1], sys.argv[2]
+exec_prefix = os.path.join(app_dir, "Contents", "MacOS", "Wortlaut")
+needle = f"--wortlaut-launch-probe={probe_id}"
+
+time.sleep(2.0)
+
+ps_out = subprocess.check_output(["ps", "-eo", "pid=,args="], text=True)
+probe_pid = None
+for line in ps_out.splitlines():
+    stripped = line.strip()
+    if not stripped:
+        continue
+    parts = stripped.split(None, 1)
+    if len(parts) != 2:
+        continue
+    pid_str, args = parts
+    if exec_prefix in args and needle in args:
+        probe_pid = int(pid_str)
+        break
+
+if probe_pid is None:
+    print(f"FEHLER: {app_dir} lief nach 2 Sekunden nicht mehr (möglicher AMFI-/POSIX-163-Abbruch).", file=sys.stderr)
+    sys.exit(1)
+
+print(f"Startprüfung OK: {app_dir} läuft stabil (PID {probe_pid}). Beende Test-Instanz…")
+try:
+    os.kill(probe_pid, signal.SIGTERM)
+    for _ in range(20):
+        time.sleep(0.1)
+        try:
+            os.kill(probe_pid, 0)
+        except ProcessLookupError:
+            break
+    else:
+        os.kill(probe_pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+PY
+fi

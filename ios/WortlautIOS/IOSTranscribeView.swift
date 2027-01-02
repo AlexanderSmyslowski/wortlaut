@@ -101,13 +101,17 @@ struct IOSTranscribeView: View {
     @State private var focusedResultID: UUID?
     @State private var transcriptDraft: String
     @State private var draftResultID: UUID?
+    @State private var lastSyncedText: String
+    @State private var draftDirty: Bool = false
     @FocusState private var isTranscriptFocused: Bool
 
     init(appState: IOSAppState) {
         self.appState = appState
         let initial = appState.selectedResult
-        self._transcriptDraft = State(initialValue: initial?.text ?? "")
+        let initialText = initial?.text ?? ""
+        self._transcriptDraft = State(initialValue: initialText)
         self._draftResultID = State(initialValue: initial?.id)
+        self._lastSyncedText = State(initialValue: initialText)
     }
 
     private static let importTypes: [UTType] = [
@@ -150,15 +154,10 @@ struct IOSTranscribeView: View {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Fertig") {
-                        let editingID = focusedResultID ?? appState.selectedResult?.id
-                        if let editingID, draftResultID == editingID {
-                            appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
-                        }
-                        focusedResultID = nil
-                        isTranscriptFocused = false
-                        if let editingID {
-                            appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
-                        }
+                        commitAndFinishEditing(
+                            editingID: focusedResultID ?? appState.selectedResult?.id,
+                            allowAutoCopy: true
+                        )
                     }
                     .fontWeight(.semibold)
                 }
@@ -169,13 +168,8 @@ struct IOSTranscribeView: View {
             .onChange(of: appState.selectedResult?.id) { oldID, newID in
                 guard oldID != newID else { return }
                 if let editingID = focusedResultID ?? (isTranscriptFocused ? oldID : nil) {
-                    if draftResultID == editingID {
-                        appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
-                    }
-                    focusedResultID = nil
-                    isTranscriptFocused = false
                     // Automatischer Wechsel (z. B. Import oder iCloud-Sync) speichert, überschreibt aber nie die Zwischenablage.
-                    appState.finishEditingTranscript(for: editingID, allowAutoCopy: false)
+                    commitAndFinishEditing(editingID: editingID, allowAutoCopy: false)
                 } else {
                     isTranscriptFocused = false
                 }
@@ -186,8 +180,10 @@ struct IOSTranscribeView: View {
             }
             .onChange(of: transcriptDraft) { _, newValue in
                 guard let activeID = draftResultID,
-                      activeID == appState.selectedResult?.id,
-                      newValue != appState.selectedResult?.text else { return }
+                      activeID == appState.selectedResult?.id else { return }
+                guard newValue != lastSyncedText else { return }
+                draftDirty = true
+                lastSyncedText = newValue
                 appState.updateTranscriptText(for: activeID, newText: newValue)
             }
             .onChange(of: isTranscriptFocused) { oldValue, newValue in
@@ -197,13 +193,7 @@ struct IOSTranscribeView: View {
                         syncDraftFromSelectedResult(force: true)
                     }
                 } else if oldValue, let editingID = focusedResultID {
-                    if draftResultID == editingID {
-                        appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
-                    }
-                    focusedResultID = nil
-                    appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
-                    // Nach Fokusverlust eventuelle externe Änderungen sauber nachziehen.
-                    syncDraftFromSelectedResult(force: false)
+                    commitAndFinishEditing(editingID: editingID, allowAutoCopy: true)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -639,10 +629,10 @@ struct IOSTranscribeView: View {
                 Spacer()
                 if isTranscriptFocused {
                     Button {
-                        let editingID = focusedResultID ?? result.id
-                        focusedResultID = nil
-                        isTranscriptFocused = false
-                        appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
+                        commitAndFinishEditing(
+                            editingID: focusedResultID ?? result.id,
+                            allowAutoCopy: true
+                        )
                     } label: {
                         Text("Fertig")
                             .font(.footnote.weight(.semibold))
@@ -1016,17 +1006,38 @@ struct IOSTranscribeView: View {
         .animation(.easeInOut(duration: 0.2), value: appState.autoCopiedToastMessage)
     }
 
+    private func commitAndFinishEditing(editingID: UUID?, allowAutoCopy: Bool) {
+        if let editingID, draftDirty, draftResultID == editingID {
+            lastSyncedText = transcriptDraft
+            appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
+        }
+        draftDirty = false
+        focusedResultID = nil
+        isTranscriptFocused = false
+        if let editingID {
+            appState.finishEditingTranscript(for: editingID, allowAutoCopy: allowAutoCopy)
+        }
+        // Nach Fokusverlust eventuelle externe Änderungen (z. B. iCloud-Sync ohne eigene Eingabe) sauber übernehmen.
+        syncDraftFromSelectedResult(force: false)
+    }
+
     private func syncDraftFromSelectedResult(force: Bool) {
         guard let selected = appState.selectedResult else {
             draftResultID = nil
+            lastSyncedText = ""
             transcriptDraft = ""
+            draftDirty = false
             return
         }
         if force || draftResultID != selected.id {
             draftResultID = selected.id
+            lastSyncedText = selected.text
             transcriptDraft = selected.text
+            draftDirty = false
         } else if !isTranscriptFocused && transcriptDraft != selected.text {
+            lastSyncedText = selected.text
             transcriptDraft = selected.text
+            draftDirty = false
         }
     }
 

@@ -69,13 +69,17 @@ struct TranscribeView: View {
     @State private var showRenameSpeakers = false
     @State private var transcriptDraft: String
     @State private var draftResultID: UUID?
+    @State private var lastSyncedText: String
+    @State private var draftDirty: Bool = false
     @FocusState private var isTranscriptFocused: Bool
 
     init(state: AppState) {
         self.state = state
         let initial = state.selectedResult
-        self._transcriptDraft = State(initialValue: initial?.text ?? "")
+        let initialText = initial?.text ?? ""
+        self._transcriptDraft = State(initialValue: initialText)
         self._draftResultID = State(initialValue: initial?.id)
+        self._lastSyncedText = State(initialValue: initialText)
     }
 
     var body: some View {
@@ -212,9 +216,11 @@ struct TranscribeView: View {
         }
         .onChange(of: state.selectedResult?.id) { oldID, newID in
             guard oldID != newID else { return }
-            if let oldID, draftResultID == oldID {
+            if let oldID, draftDirty, draftResultID == oldID {
+                lastSyncedText = transcriptDraft
                 state.updateTranscriptText(for: oldID, newText: transcriptDraft)
             }
+            draftDirty = false
             isTranscriptFocused = false
             syncDraftFromSelectedResult(force: true)
         }
@@ -223,15 +229,19 @@ struct TranscribeView: View {
         }
         .onChange(of: transcriptDraft) { _, newValue in
             guard let activeID = draftResultID,
-                  activeID == state.selectedResult?.id,
-                  newValue != state.selectedResult?.text else { return }
+                  activeID == state.selectedResult?.id else { return }
+            guard newValue != lastSyncedText else { return }
+            draftDirty = true
+            lastSyncedText = newValue
             state.updateTranscriptText(for: activeID, newText: newValue)
         }
         .onChange(of: isTranscriptFocused) { oldValue, newValue in
             if oldValue && !newValue {
-                if let activeID = draftResultID, activeID == state.selectedResult?.id {
+                if draftDirty, let activeID = draftResultID, activeID == state.selectedResult?.id {
+                    lastSyncedText = transcriptDraft
                     state.updateTranscriptText(for: activeID, newText: transcriptDraft)
                 }
+                draftDirty = false
                 syncDraftFromSelectedResult(force: false)
             }
         }
@@ -736,14 +746,20 @@ struct TranscribeView: View {
     private func syncDraftFromSelectedResult(force: Bool) {
         guard let selected = state.selectedResult else {
             draftResultID = nil
+            lastSyncedText = ""
             transcriptDraft = ""
+            draftDirty = false
             return
         }
         if force || draftResultID != selected.id {
             draftResultID = selected.id
+            lastSyncedText = selected.text
             transcriptDraft = selected.text
+            draftDirty = false
         } else if !isTranscriptFocused && transcriptDraft != selected.text {
+            lastSyncedText = selected.text
             transcriptDraft = selected.text
+            draftDirty = false
         }
     }
 

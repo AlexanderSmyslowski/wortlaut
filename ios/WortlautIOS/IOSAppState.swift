@@ -1443,6 +1443,9 @@ final class IOSAppState {
         }
         results[idx].text = newText
         editedTextPendingAutoCopyByResultID[resultID] = newText
+        if selectedResult?.id == resultID, !pendingLearnedSuggestions.isEmpty {
+            pendingLearnedSuggestions = []
+        }
         historySyncState.upsert(results[idx])
         scheduleHistorySave()
     }
