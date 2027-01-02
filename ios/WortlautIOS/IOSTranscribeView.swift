@@ -94,7 +94,7 @@ private struct IOSLabelRenameRow: View {
 struct IOSTranscribeView: View {
     @Bindable var appState: IOSAppState
     @State private var showFileImporter = false
-    @State private var showClearHistoryConfirm = false
+    @State private var pendingClearMode: RecordingMode?
     @State private var showCancelMeetingConfirm = false
     @State private var showRenameSections = false
     @State private var showRenameSpeakers = false
@@ -214,20 +214,27 @@ struct IOSTranscribeView: View {
                 }
             }
             .confirmationDialog(
-                appState.recordingMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
-                isPresented: $showClearHistoryConfirm,
+                pendingClearMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
+                isPresented: Binding(
+                    get: { pendingClearMode != nil },
+                    set: { if !$0 { pendingClearMode = nil } }
+                ),
                 titleVisibility: .visible
             ) {
-                Button(appState.recordingMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
+                Button(pendingClearMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
+                    guard let targetMode = pendingClearMode else { return }
+                    pendingClearMode = nil
                     draftDirty = false
                     focusedResultID = nil
                     isTranscriptFocused = false
-                    appState.clearHistory(for: appState.recordingMode)
+                    appState.clearHistory(for: targetMode)
                 }
-                Button("Abbrechen", role: .cancel) {}
+                Button("Abbrechen", role: .cancel) {
+                    pendingClearMode = nil
+                }
             } message: {
                 Text(
-                    appState.recordingMode == .meeting
+                    pendingClearMode == .meeting
                         ? "Alle gespeicherten Besprechungsprotokolle auf diesem iPhone werden entfernt. Kurzdiktate bleiben erhalten."
                         : "Alle gespeicherten Kurzdiktate auf diesem iPhone werden entfernt. Besprechungsprotokolle bleiben erhalten."
                 )
@@ -894,7 +901,7 @@ struct IOSTranscribeView: View {
                 )
                 Spacer()
                 Button(appState.recordingMode == .meeting ? "Leeren" : "Verlauf leeren") {
-                    showClearHistoryConfirm = true
+                    pendingClearMode = appState.recordingMode
                 }
                 .font(.footnote)
                 .textCase(nil)

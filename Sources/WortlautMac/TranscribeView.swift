@@ -63,7 +63,7 @@ struct TranscribeView: View {
     @Bindable var state: AppState
     @State private var isDropTargeted = false
     @State private var copiedID: UUID?
-    @State private var showClearHistoryConfirm = false
+    @State private var pendingClearMode: RecordingMode?
     @State private var showCancelMeetingConfirm = false
     @State private var showRenameSections = false
     @State private var showRenameSpeakers = false
@@ -562,7 +562,7 @@ struct TranscribeView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("Leeren") {
-                        showClearHistoryConfirm = true
+                        pendingClearMode = state.recordingMode
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -599,17 +599,24 @@ struct TranscribeView: View {
             }
             .frame(width: 230)
             .confirmationDialog(
-                state.recordingMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
-                isPresented: $showClearHistoryConfirm,
+                pendingClearMode == .meeting ? "Alle Besprechungen löschen?" : "Diktatverlauf löschen?",
+                isPresented: Binding(
+                    get: { pendingClearMode != nil },
+                    set: { if !$0 { pendingClearMode = nil } }
+                ),
                 titleVisibility: .visible
             ) {
-                Button(state.recordingMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
-                    state.clearHistory(for: state.recordingMode)
+                Button(pendingClearMode == .meeting ? "Besprechungen löschen" : "Diktatverlauf löschen", role: .destructive) {
+                    guard let targetMode = pendingClearMode else { return }
+                    pendingClearMode = nil
+                    state.clearHistory(for: targetMode)
                 }
-                Button("Abbrechen", role: .cancel) {}
+                Button("Abbrechen", role: .cancel) {
+                    pendingClearMode = nil
+                }
             } message: {
                 Text(
-                    state.recordingMode == .meeting
+                    pendingClearMode == .meeting
                         ? "Alle gespeicherten Besprechungsprotokolle werden entfernt. Kurzdiktate bleiben erhalten."
                         : "Alle gespeicherten Kurzdiktate werden entfernt. Besprechungsprotokolle bleiben erhalten."
                 )

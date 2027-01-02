@@ -498,11 +498,13 @@ final class IOSAppState {
             originalTextByResultID[item.id] = item.text
         }
 
-        if selectNewestIfAdded, let newest = ordered.first, !previousIDs.contains(newest.id) {
+        let visible = visibleResults
+        let visibleIDs = Set(visible.map(\.id))
+        if selectNewestIfAdded, let newest = visible.first, !previousIDs.contains(newest.id) {
             selectResult(id: newest.id)
-        } else if let current = selectedResultID, validIDs.contains(current) {
+        } else if let current = selectedResultID, visibleIDs.contains(current) {
             selectResult(id: current)
-        } else if let first = ordered.first {
+        } else if let first = visible.first {
             selectResult(id: first.id)
         } else {
             selectedResultID = nil
@@ -1525,7 +1527,7 @@ final class IOSAppState {
 
     private func recomputeLearnedSuggestions(for resultID: UUID) {
         guard vocabularyLoadError == nil,
-              let current = results.first(where: { $0.id == resultID }),
+              let current = visibleResults.first(where: { $0.id == resultID }),
               let original = originalTextByResultID[resultID] else {
             pendingLearnedSuggestions = []
             return
