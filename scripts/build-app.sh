@@ -178,7 +178,7 @@ PY
 echo "Fertig: $APP_DIR (Bundle-ID: $BUNDLE_ID, Signatur: $SIGN_IDENTITY)"
 
 if [ "$VERIFY_LAUNCH" = "1" ]; then
-    if [ "${CI:-}" = "true" ] || [ "$(launchctl managername 2>/dev/null || true)" != "Aqua" ]; then
+    if { [ -n "${CI:-}" ] && [ "${CI}" != "0" ] && [ "${CI}" != "false" ]; } || [ "$(launchctl managername 2>/dev/null || true)" != "Aqua" ]; then
         echo "Hinweis: --verify-launch ohne lokale GUI-Sitzung übersprungen."
         exit 0
     fi
@@ -192,8 +192,23 @@ if [ "$VERIFY_LAUNCH" = "1" ]; then
 import os, signal, subprocess, sys, time
 
 app_dir, probe_id = sys.argv[1], sys.argv[2]
-exec_prefix = os.path.join(app_dir, "Contents", "MacOS", "Wortlaut")
+exec_raw = os.path.join(app_dir, "Contents", "MacOS", "Wortlaut")
+exec_real = os.path.realpath(exec_raw)
 needle = f"--wortlaut-launch-probe={probe_id}"
+
+def matches_probe(args_str: str) -> bool:
+    for prefix in (exec_raw, exec_real):
+        if args_str.startswith(prefix + " "):
+            rest_tokens = args_str[len(prefix) + 1:].split()
+            return needle in rest_tokens
+    return False
+
+def is_same_probe_pid(pid: int) -> bool:
+    try:
+        out = subprocess.check_output(["ps", "-p", str(pid), "-o", "args="], text=True).strip()
+    except subprocess.CalledProcessError:
+        return False
+    return matches_probe(out)
 
 time.sleep(2.0)
 
@@ -207,7 +222,7 @@ for line in ps_out.splitlines():
     if len(parts) != 2:
         continue
     pid_str, args = parts
-    if exec_prefix in args and needle in args:
+    if matches_probe(args):
         probe_pid = int(pid_str)
         break
 
@@ -217,15 +232,15 @@ if probe_pid is None:
 
 print(f"Startprüfung OK: {app_dir} läuft stabil (PID {probe_pid}). Beende Test-Instanz…")
 try:
-    os.kill(probe_pid, signal.SIGTERM)
+    if is_same_probe_pid(probe_pid):
+        os.kill(probe_pid, signal.SIGTERM)
     for _ in range(20):
         time.sleep(0.1)
-        try:
-            os.kill(probe_pid, 0)
-        except ProcessLookupError:
+        if not is_same_probe_pid(probe_pid):
             break
     else:
-        os.kill(probe_pid, signal.SIGKILL)
+        if is_same_probe_pid(probe_pid):
+            os.kill(probe_pid, signal.SIGKILL)
 except ProcessLookupError:
     pass
 PY
