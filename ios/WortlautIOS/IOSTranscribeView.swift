@@ -99,7 +99,16 @@ struct IOSTranscribeView: View {
     @State private var showRenameSections = false
     @State private var showRenameSpeakers = false
     @State private var focusedResultID: UUID?
+    @State private var transcriptDraft: String
+    @State private var draftResultID: UUID?
     @FocusState private var isTranscriptFocused: Bool
+
+    init(appState: IOSAppState) {
+        self.appState = appState
+        let initial = appState.selectedResult
+        self._transcriptDraft = State(initialValue: initial?.text ?? "")
+        self._draftResultID = State(initialValue: initial?.id)
+    }
 
     private static let importTypes: [UTType] = [
         .audio,
@@ -142,6 +151,9 @@ struct IOSTranscribeView: View {
                     Spacer()
                     Button("Fertig") {
                         let editingID = focusedResultID ?? appState.selectedResult?.id
+                        if let editingID, draftResultID == editingID {
+                            appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
+                        }
                         focusedResultID = nil
                         isTranscriptFocused = false
                         if let editingID {
@@ -151,9 +163,15 @@ struct IOSTranscribeView: View {
                     .fontWeight(.semibold)
                 }
             }
+            .onAppear {
+                syncDraftFromSelectedResult(force: true)
+            }
             .onChange(of: appState.selectedResult?.id) { oldID, newID in
                 guard oldID != newID else { return }
                 if let editingID = focusedResultID ?? (isTranscriptFocused ? oldID : nil) {
+                    if draftResultID == editingID {
+                        appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
+                    }
                     focusedResultID = nil
                     isTranscriptFocused = false
                     // Automatischer Wechsel (z. B. Import oder iCloud-Sync) speichert, überschreibt aber nie die Zwischenablage.
@@ -161,13 +179,31 @@ struct IOSTranscribeView: View {
                 } else {
                     isTranscriptFocused = false
                 }
+                syncDraftFromSelectedResult(force: true)
+            }
+            .onChange(of: appState.selectedResult?.text) { _, _ in
+                syncDraftFromSelectedResult(force: false)
+            }
+            .onChange(of: transcriptDraft) { _, newValue in
+                guard let activeID = draftResultID,
+                      activeID == appState.selectedResult?.id,
+                      newValue != appState.selectedResult?.text else { return }
+                appState.updateTranscriptText(for: activeID, newText: newValue)
             }
             .onChange(of: isTranscriptFocused) { oldValue, newValue in
                 if newValue {
                     focusedResultID = appState.selectedResult?.id
+                    if draftResultID != appState.selectedResult?.id {
+                        syncDraftFromSelectedResult(force: true)
+                    }
                 } else if oldValue, let editingID = focusedResultID {
+                    if draftResultID == editingID {
+                        appState.updateTranscriptText(for: editingID, newText: transcriptDraft)
+                    }
                     focusedResultID = nil
                     appState.finishEditingTranscript(for: editingID, allowAutoCopy: true)
+                    // Nach Fokusverlust eventuelle externe Änderungen sauber nachziehen.
+                    syncDraftFromSelectedResult(force: false)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -671,10 +707,7 @@ struct IOSTranscribeView: View {
                 .font(.footnote.weight(.medium))
             }
 
-            TextEditor(text: Binding(
-                get: { result.text },
-                set: { appState.updateTranscriptText(for: result.id, newText: $0) }
-            ))
+            TextEditor(text: $transcriptDraft)
             .focused($isTranscriptFocused)
             .font(.body)
             .frame(minHeight: 130)
@@ -981,6 +1014,20 @@ struct IOSTranscribeView: View {
         }
         .background(.bar)
         .animation(.easeInOut(duration: 0.2), value: appState.autoCopiedToastMessage)
+    }
+
+    private func syncDraftFromSelectedResult(force: Bool) {
+        guard let selected = appState.selectedResult else {
+            draftResultID = nil
+            transcriptDraft = ""
+            return
+        }
+        if force || draftResultID != selected.id {
+            draftResultID = selected.id
+            transcriptDraft = selected.text
+        } else if !isTranscriptFocused && transcriptDraft != selected.text {
+            transcriptDraft = selected.text
+        }
     }
 
     private func safeMarkdownFilename(for result: TranscriptionResult) -> String {

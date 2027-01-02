@@ -67,6 +67,16 @@ struct TranscribeView: View {
     @State private var showCancelMeetingConfirm = false
     @State private var showRenameSections = false
     @State private var showRenameSpeakers = false
+    @State private var transcriptDraft: String
+    @State private var draftResultID: UUID?
+    @FocusState private var isTranscriptFocused: Bool
+
+    init(state: AppState) {
+        self.state = state
+        let initial = state.selectedResult
+        self._transcriptDraft = State(initialValue: initial?.text ?? "")
+        self._draftResultID = State(initialValue: initial?.id)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -197,6 +207,34 @@ struct TranscribeView: View {
         }
         .padding(24)
         .frame(maxWidth: 920, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear {
+            syncDraftFromSelectedResult(force: true)
+        }
+        .onChange(of: state.selectedResult?.id) { oldID, newID in
+            guard oldID != newID else { return }
+            if let oldID, draftResultID == oldID {
+                state.updateTranscriptText(for: oldID, newText: transcriptDraft)
+            }
+            isTranscriptFocused = false
+            syncDraftFromSelectedResult(force: true)
+        }
+        .onChange(of: state.selectedResult?.text) { _, _ in
+            syncDraftFromSelectedResult(force: false)
+        }
+        .onChange(of: transcriptDraft) { _, newValue in
+            guard let activeID = draftResultID,
+                  activeID == state.selectedResult?.id,
+                  newValue != state.selectedResult?.text else { return }
+            state.updateTranscriptText(for: activeID, newText: newValue)
+        }
+        .onChange(of: isTranscriptFocused) { oldValue, newValue in
+            if oldValue && !newValue {
+                if let activeID = draftResultID, activeID == state.selectedResult?.id {
+                    state.updateTranscriptText(for: activeID, newText: transcriptDraft)
+                }
+                syncDraftFromSelectedResult(force: false)
+            }
+        }
     }
 
     private var headerBar: some View {
@@ -618,10 +656,8 @@ struct TranscribeView: View {
                         .font(.callout)
                     }
 
-                    TextEditor(text: Binding(
-                        get: { result.text },
-                        set: { state.updateTranscriptText(for: result.id, newText: $0) }
-                    ))
+                    TextEditor(text: $transcriptDraft)
+                    .focused($isTranscriptFocused)
                     .font(.body)
                     .scrollContentBackground(.hidden)
                     .padding(10)
@@ -694,6 +730,20 @@ struct TranscribeView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+        }
+    }
+
+    private func syncDraftFromSelectedResult(force: Bool) {
+        guard let selected = state.selectedResult else {
+            draftResultID = nil
+            transcriptDraft = ""
+            return
+        }
+        if force || draftResultID != selected.id {
+            draftResultID = selected.id
+            transcriptDraft = selected.text
+        } else if !isTranscriptFocused && transcriptDraft != selected.text {
+            transcriptDraft = selected.text
         }
     }
 

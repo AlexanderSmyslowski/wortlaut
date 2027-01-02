@@ -1445,9 +1445,6 @@ final class IOSAppState {
         editedTextPendingAutoCopyByResultID[resultID] = newText
         historySyncState.upsert(results[idx])
         scheduleHistorySave()
-        if selectedResult?.id == resultID {
-            recomputeLearnedSuggestions(for: resultID)
-        }
     }
 
     func finishEditingTranscript(for resultID: UUID, allowAutoCopy: Bool = true) {
