@@ -1,36 +1,62 @@
-#if os(iOS)
+#if os(iOS) || os(macOS)
+import Darwin
 import Foundation
 @preconcurrency import Speech
 
-/// Serialisiert iOS-On-Device-Erkennungen auf genau einen aktiven Auftrag.
+/// Serialisiert On-Device-Spracherkennungen auf genau einen aktiven Auftrag.
 actor SpeechJobGate {
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Error>] = []
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
+    private var cancelledBeforeEnqueue: Set<UUID> = []
 
     func withPermit<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         if busy {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                waiters.append(cont)
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if cancelledBeforeEnqueue.remove(waiterID) != nil {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    if !busy {
+                        busy = true
+                        cont.resume()
+                        return
+                    }
+                    waiters.append((id: waiterID, cont: cont))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
             }
+        } else {
+            busy = true
         }
-        busy = true
         defer { release() }
         try Task.checkCancellation()
         return try await operation()
     }
 
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let entry = waiters.remove(at: idx)
+            entry.cont.resume(throwing: CancellationError())
+        } else {
+            cancelledBeforeEnqueue.insert(id)
+        }
+    }
+
     private func release() {
         if !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.resume()
+            next.cont.resume()
         } else {
             busy = false
         }
     }
 }
 
-/// Strikte Offline-Transkription auf iOS über Apples Speech-Framework (`requiresOnDeviceRecognition = true`).
+/// Strikte Offline-Transkription auf iOS und macOS über Apples Speech-Framework (`requiresOnDeviceRecognition = true`).
 /// Sendet niemals Audiodaten an Apple-Server; bricht mit klarer Meldung ab, wenn das Offline-Sprachpaket fehlt.
 public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
     public let timeoutSeconds: Int
@@ -39,6 +65,15 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
     public init(timeoutSeconds: Int = 180) {
         self.timeoutSeconds = max(15, timeoutSeconds)
         self.gate = SpeechJobGate()
+    }
+
+    /// Prüft, ob im Haupt-Bundle ein gültiger `NSSpeechRecognitionUsageDescription`-Eintrag vorliegt.
+    /// Auf macOS verhindert das einen TCC-Abbruch bei direktem CLI-Start außerhalb eines `.app`-Bundles.
+    public static var hasUsageDescriptionInMainBundle: Bool {
+        guard let usage = Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String else {
+            return false
+        }
+        return !usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public static func authorizationStatus() -> SFSpeechRecognizerAuthorizationStatus {
@@ -66,6 +101,11 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
     }
 
     public func ensureAuthorization() async -> Bool {
+        #if os(macOS)
+        guard Self.hasUsageDescriptionInMainBundle else {
+            return false
+        }
+        #endif
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized:
             return true
@@ -82,6 +122,27 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         }
     }
 
+    private static func validateLocalRegularAudioFile(_ url: URL) throws {
+        guard url.isFileURL else {
+            throw TranscriptionError.unsupportedInput("Nur lokale Dateien sind erlaubt.")
+        }
+        let ext = url.pathExtension.lowercased()
+        guard SharedInbox.supportedExtensions.contains(ext) else {
+            throw TranscriptionError.unsupportedInput("Nicht unterstützte Dateiendung '.\(ext)'.")
+        }
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else {
+            throw TranscriptionError.unsupportedInput(url.lastPathComponent)
+        }
+        let fileType = st.st_mode & S_IFMT
+        guard fileType == S_IFREG else {
+            if fileType == S_IFLNK {
+                throw TranscriptionError.unsupportedInput("Symbolische Links sind aus Sicherheitsgründen nicht erlaubt.")
+            }
+            throw TranscriptionError.unsupportedInput(url.lastPathComponent)
+        }
+    }
+
     /// Transkribiert offline und liefert zusätzlich die zeitgestempelten Wortsegmente (für Pausen-Absatztrennung im Besprechungs-Modus).
     public func transcribeWithSegments(
         _ request: TranscriptionRequest,
@@ -90,17 +151,15 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         guard !request.translateToEnglish else {
             throw TranscriptionError.unsupportedTranslation
         }
-        guard request.audioURL.isFileURL else {
-            throw TranscriptionError.unsupportedInput("Nur lokale Dateien sind erlaubt.")
+        try Self.validateLocalRegularAudioFile(request.audioURL)
+
+        #if os(macOS)
+        guard Self.hasUsageDescriptionInMainBundle else {
+            throw TranscriptionError.engineFailed(
+                "Apple On-Device erfordert die gebündelte App (Wortlaut.app mit NSSpeechRecognitionUsageDescription)."
+            )
         }
-        let ext = request.audioURL.pathExtension.lowercased()
-        guard SharedInbox.supportedExtensions.contains(ext) else {
-            throw TranscriptionError.unsupportedInput("Nicht unterstützte Dateiendung '.\(ext)'.")
-        }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: request.audioURL.path, isDirectory: &isDir), !isDir.boolValue else {
-            throw TranscriptionError.unsupportedInput(request.audioURL.lastPathComponent)
-        }
+        #endif
 
         let granted = await ensureAuthorization()
         try Task.checkCancellation()
@@ -116,7 +175,8 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         }
 
         return try await gate.withPermit {
-            // Direkt vor dem eigentlichen Start erneut prüfen (nach Wartezeit im Gate).
+            // Direkt vor dem eigentlichen Start erneut prüfen (nach Wartezeit im Gate, inkl. Symlink-Schutz).
+            try Self.validateLocalRegularAudioFile(request.audioURL)
             guard let recognizer = SFSpeechRecognizer(locale: targetLocale),
                   recognizer.isAvailable,
                   recognizer.supportsOnDeviceRecognition else {

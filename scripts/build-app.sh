@@ -19,6 +19,7 @@ CONTENTS="$STAGE_DIR/Contents"
 
 BUNDLE_ID="${WORTLAUT_BUNDLE_ID:-de.commcats.wortlaut}"
 SIGN_IDENTITY="${WORTLAUT_SIGN_IDENTITY:--}"
+SIGN_KEYCHAIN="${WORTLAUT_KEYCHAIN:-}"
 PROVISIONING_PROFILE="${WORTLAUT_PROVISIONING_PROFILE:-}"
 TEAM_ID="${WORTLAUT_TEAM_ID:-}"
 KVS_ID="${WORTLAUT_KVS_ID:-}"
@@ -53,15 +54,17 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.2.0</string>
+    <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Wortlaut benötigt den Mikrofonzugriff, um Ihre Sprache komplett lokal auf diesem Mac zu transkribieren.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Wortlaut nutzt auf Wunsch Apples lokale On-Device-Spracherkennung, um Ihre Aufnahmen ohne Cloud direkt auf diesem Mac zu transkribieren.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -95,6 +98,14 @@ if [ -n "$PROVISIONING_PROFILE" ]; then
     cp "$PROVISIONING_PROFILE" "$CONTENTS/embedded.provisionprofile"
 fi
 
+sign_item() {
+    if [ -n "$SIGN_KEYCHAIN" ]; then
+        codesign --keychain "$SIGN_KEYCHAIN" "$@"
+    else
+        codesign "$@"
+    fi
+}
+
 if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$TEAM_ID" ] && [ -n "$KVS_ID" ]; then
     ENTITLEMENTS_TMP="$DIST_DIR/WortlautMac.entitlements.$$.plist"
     cat > "$ENTITLEMENTS_TMP" <<ENT
@@ -118,8 +129,23 @@ if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$TEAM_ID" ] && [ -n "$KVS_ID" ]; then
 </plist>
 ENT
     # Signatur von innen nach außen ohne veraltetes --deep (Apple TN2206).
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$CONTENTS/MacOS/Wortlaut"
-    codesign --force --options runtime --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$STAGE_DIR"
+    sign_item --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$CONTENTS/MacOS/Wortlaut"
+    sign_item --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$STAGE_DIR"
+elif [ "$SIGN_IDENTITY" != "-" ]; then
+    # Developer-ID- / Hardened-Runtime-Signatur ohne iCloud-KVS-Provisioning-Profile (für notarisierte DMGs).
+    ENTITLEMENTS_TMP="$DIST_DIR/WortlautMac.entitlements.$$.plist"
+    cat > "$ENTITLEMENTS_TMP" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>
+ENT
+    sign_item --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$CONTENTS/MacOS/Wortlaut"
+    sign_item --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$ENTITLEMENTS_TMP" "$STAGE_DIR"
 else
     codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/MacOS/Wortlaut"
     codesign --force --sign "$SIGN_IDENTITY" "$STAGE_DIR"

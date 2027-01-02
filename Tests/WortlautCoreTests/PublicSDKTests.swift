@@ -32,7 +32,7 @@ func publicSDKFacadeWorksExternally() async throws {
     #expect(result.sourceName == "demo.wav")
     #expect(result.text == "Test für Wortlaut in de (text, transcribe)")
     #expect(result.detectedLanguage == "de")
-    #expect(WortlautTranscriber.sdkVersion == "0.2.0")
+    #expect(WortlautTranscriber.sdkVersion == "1.0.0")
 
     let srtTranslated = try await configured.transcribeFile(
         at: dummyURL,

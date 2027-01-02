@@ -246,8 +246,8 @@ struct TranscribeView: View {
                         .font(.callout)
                         .disabled(!state.isSpeakerDiarizationSupportedForCurrentEngine)
 
-                        if state.engineBackend != .whisperBlood {
-                            Text("Erfordert Zeitstempel (verfügbar mit whisper.blood unter Integration).")
+                        if !state.engineBackend.supportsTimestampsAndDiarization {
+                            Text("Erfordert Zeitstempel (verfügbar mit Apple On-Device oder whisper.blood unter Integration).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

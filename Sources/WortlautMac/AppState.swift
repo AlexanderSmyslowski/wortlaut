@@ -8,6 +8,7 @@ import WortlautDiarization
 @Observable
 final class AppState {
     enum EngineBackend: String, CaseIterable, Identifiable {
+        case appleOnDevice = "apple_on_device"
         case whisperBlood = "whisper_blood"
         case transcribeBlood = "transcribe_blood"
 
@@ -15,8 +16,16 @@ final class AppState {
 
         var label: String {
             switch self {
+            case .appleOnDevice: return "Apple On-Device (ohne Zusatzprogramme)"
             case .whisperBlood: return "whisper.blood (Whisper Multilingual)"
             case .transcribeBlood: return "transcribe.blood (Cohere / Parakeet)"
+            }
+        }
+
+        var supportsTimestampsAndDiarization: Bool {
+            switch self {
+            case .appleOnDevice, .whisperBlood: return true
+            case .transcribeBlood: return false
             }
         }
     }
@@ -67,7 +76,7 @@ final class AppState {
     // Live-Aufnahme & Besprechungs-Modus
     var recordingMode: RecordingMode = .quickDictation
     var meetingConsentConfirmed: Bool = false
-    /// Optionale Offline-Sprechertrennung (Beta, Standard: AUS) ausschließlich im Besprechungs-Modus mit whisper.blood.
+    /// Optionale Offline-Sprechertrennung (Beta, Standard: AUS) ausschließlich im Besprechungs-Modus mit Apple On-Device oder whisper.blood.
     var isSpeakerDiarizationEnabled: Bool = false
     var isDiarizingMeeting: Bool = false
     var meetingStatusMessage: String?
@@ -153,10 +162,11 @@ final class AppState {
     private var watchToggleGeneration: UInt64 = 0
     private var watchTransitionTask: Task<Void, Never>?
 
-    // Offline-Engine-Auswahl (whisper.blood oder transcribe.blood)
-    var engineBackend: EngineBackend = .whisperBlood
+    // Offline-Engine-Auswahl (Apple On-Device, whisper.blood oder transcribe.blood)
+    var engineBackend: EngineBackend = .appleOnDevice
     var transcribeModelPreset: TranscribeBloodModelPreset = .cohereNano
 
+    private let appleSpeechEngine = AppleSpeechEngine()
     private let whisperEngine: WhisperBloodEngine
     private let activeEngineProxy: SwitchableMacEngine
     private let recorder = AudioRecorder()
@@ -197,50 +207,100 @@ final class AppState {
         return String(format: "%02d:%02d", mins, secs)
     }
 
-    var activeBinaryURL: URL {
+    var activeBinaryURL: URL? {
         switch engineBackend {
+        case .appleOnDevice: return nil
         case .whisperBlood: return whisperEngine.binaryURL
         case .transcribeBlood: return currentTranscribeEngine().binaryURL
         }
     }
 
-    var activeModelURL: URL {
+    var activeModelURL: URL? {
         switch engineBackend {
+        case .appleOnDevice: return nil
         case .whisperBlood: return whisperEngine.modelURL
         case .transcribeBlood: return currentTranscribeEngine().modelURL
         }
     }
 
+    var isAppleOnDeviceAvailableForCurrentLanguage: Bool {
+        AppleSpeechEngine.supportsOnDevice(for: language)
+    }
+
+    var appleSpeechStatusLabel: String {
+        if !AppleSpeechEngine.hasUsageDescriptionInMainBundle {
+            return "Erfordert gebündelte App (Wortlaut.app)"
+        }
+        switch AppleSpeechEngine.authorizationStatus() {
+        case .denied, .restricted:
+            return "Keine Freigabe (Systemeinstellungen → Datenschutz → Spracherkennung)"
+        case .authorized, .notDetermined:
+            return isAppleOnDeviceAvailableForCurrentLanguage
+                ? "Verfügbar (Offline-Sprachpaket bereit)"
+                : "Offline-Sprachpaket für \(language.label) fehlt (Systemeinstellungen → Tastatur → Diktat)"
+        @unknown default:
+            return "Unbekannter Status"
+        }
+    }
+
     var missingRequirements: [String] {
         var missing: [String] = []
-        if !FileManager.default.isExecutableFile(atPath: activeBinaryURL.path) {
-            missing.append("Transkriptions-Programm fehlt unter \(activeBinaryURL.path)")
-        }
-        if !FileManager.default.fileExists(atPath: activeModelURL.path) {
-            missing.append("Sprachmodell fehlt unter \(activeModelURL.path)")
-        }
-        if !FileManager.default.isExecutableFile(atPath: whisperEngine.ffmpegURL.path) {
-            missing.append("ffmpeg fehlt unter \(whisperEngine.ffmpegURL.path)")
+        switch engineBackend {
+        case .appleOnDevice:
+            if !AppleSpeechEngine.hasUsageDescriptionInMainBundle {
+                missing.append("Apple On-Device erfordert das gebündelte Wortlaut.app. Bitte starten Sie dist/Wortlaut.app oder wechseln Sie unter Integration auf whisper.blood.")
+            } else {
+                let auth = AppleSpeechEngine.authorizationStatus()
+                if auth == .denied || auth == .restricted {
+                    missing.append("Keine Freigabe für die Spracherkennung (Systemeinstellungen → Datenschutz & Sicherheit → Spracherkennung).")
+                } else if !AppleSpeechEngine.supportsOnDevice(for: language) {
+                    missing.append("Offline-Sprachpaket für \(language.label) fehlt. Bitte aktivieren Sie die Diktierfunktion in den Systemeinstellungen (Tastatur → Diktat).")
+                }
+            }
+        case .whisperBlood, .transcribeBlood:
+            if let bin = activeBinaryURL, !FileManager.default.isExecutableFile(atPath: bin.path) {
+                missing.append("Transkriptions-Programm fehlt unter \(bin.path)")
+            }
+            if let model = activeModelURL, !FileManager.default.fileExists(atPath: model.path) {
+                missing.append("Sprachmodell fehlt unter \(model.path)")
+            }
+            if !FileManager.default.isExecutableFile(atPath: whisperEngine.ffmpegURL.path) {
+                missing.append("ffmpeg fehlt unter \(whisperEngine.ffmpegURL.path)")
+            }
         }
         return missing
+    }
+
+    private static func isWhisperBloodReady(_ engine: WhisperBloodEngine) -> Bool {
+        let fm = FileManager.default
+        return fm.isExecutableFile(atPath: engine.binaryURL.path)
+            && fm.fileExists(atPath: engine.modelURL.path)
+            && fm.isExecutableFile(atPath: engine.ffmpegURL.path)
     }
 
     init(engine: WhisperBloodEngine = WhisperBloodEngine()) {
         self.whisperEngine = engine
         let defaults = UserDefaults.standard
+        let defaultBackend: EngineBackend = Self.isWhisperBloodReady(engine) ? .whisperBlood : .appleOnDevice
         let savedBackend = defaults.string(forKey: "wortlaut.mac.engineBackend")
-            .flatMap(EngineBackend.init(rawValue:)) ?? .whisperBlood
+            .flatMap(EngineBackend.init(rawValue:)) ?? defaultBackend
         let savedPreset = defaults.string(forKey: "wortlaut.mac.transcribeModelPreset")
             .flatMap(TranscribeBloodModelPreset.init(rawValue:)) ?? .cohereNano
         self.engineBackend = savedBackend
         self.transcribeModelPreset = savedPreset
 
-        let initialEngine: any TranscriptionEngine = savedBackend == .transcribeBlood
-            ? TranscribeBloodEngine(
+        let initialEngine: any TranscriptionEngine
+        switch savedBackend {
+        case .appleOnDevice:
+            initialEngine = self.appleSpeechEngine
+        case .whisperBlood:
+            initialEngine = engine
+        case .transcribeBlood:
+            initialEngine = TranscribeBloodEngine(
                 modelURL: TranscribeBloodEngine.defaultModelURL(for: savedPreset),
                 ffmpegURL: engine.ffmpegURL
             )
-            : engine
+        }
         self.activeEngineProxy = SwitchableMacEngine(initialEngine)
 
         if defaults.object(forKey: "wortlaut.autoCopyRecording") != nil {
@@ -329,15 +389,15 @@ final class AppState {
     }
 
     var isSpeakerDiarizationSupportedForCurrentEngine: Bool {
-        engineBackend == .whisperBlood && SpeakerDiarizer.areBundledModelsAvailable()
+        engineBackend.supportsTimestampsAndDiarization && SpeakerDiarizer.areBundledModelsAvailable()
     }
 
     func setEngineBackend(_ backend: EngineBackend) {
         let previous = engineBackend
         engineBackend = backend
         UserDefaults.standard.set(backend.rawValue, forKey: "wortlaut.mac.engineBackend")
-        if backend == .whisperBlood && previous != .whisperBlood && isSpeakerDiarizationEnabled {
-            // Beim Wechsel zu whisper.blood wird die Sprechertrennung wieder wirksam -> Einwilligung neu bestätigen lassen.
+        if backend.supportsTimestampsAndDiarization && !previous.supportsTimestampsAndDiarization && isSpeakerDiarizationEnabled {
+            // Beim Wechsel zu einer Engine mit Zeitstempeln wird die Sprechertrennung wieder wirksam -> Einwilligung neu bestätigen lassen.
             meetingConsentConfirmed = false
         }
         syncActiveEngine()
@@ -358,6 +418,8 @@ final class AppState {
 
     private func syncActiveEngine() {
         switch engineBackend {
+        case .appleOnDevice:
+            activeEngineProxy.set(appleSpeechEngine)
         case .whisperBlood:
             activeEngineProxy.set(whisperEngine)
         case .transcribeBlood:
@@ -748,7 +810,8 @@ final class AppState {
 
         let chosenLanguage = language
         let currentVocab = vocabulary
-        let useSRTTimestamps = (engineBackend == .whisperBlood)
+        let chosenBackend = engineBackend
+        let appleEngine = self.appleSpeechEngine
         let engine = self.activeEngineProxy
         let taskID = UUID()
 
@@ -764,28 +827,66 @@ final class AppState {
                     self.meetingProgressCurrent = index + 1
                     self.meetingProgressTotal = session.chunks.count
 
-                    // whisper_blood liefert mit `.srt` exakte Zeitsegmente für Pausen-Absatztrennung innerhalb jedes Chunks.
-                    let req = TranscriptionRequest(
-                        audioURL: chunk.fileURL,
-                        language: chosenLanguage,
-                        format: useSRTTimestamps ? .srt : .text,
-                        translateToEnglish: false
-                    )
                     do {
-                        let chunkResult = try await engine.transcribe(req, vocabulary: currentVocab)
-                        detectedLang = chunkResult.detectedLanguage
-                        hadNonEmptySpeech = true
-                        let parsedSegments = useSRTTimestamps
-                            ? MeetingTranscriptFormatter.parseSRTSegments(from: chunkResult.text)
-                            : []
-                        transcribedChunks.append(
-                            TranscribedMeetingChunk(
-                                offsetSeconds: chunk.offsetSeconds,
-                                durationSeconds: chunk.durationSeconds,
-                                text: parsedSegments.isEmpty ? chunkResult.text : "",
-                                segments: parsedSegments
+                        switch chosenBackend {
+                        case .appleOnDevice:
+                            // Apple On-Device liefert direkte Wort-Zeitstempel für Pausen-Absätze & Sprechertrennung.
+                            let req = TranscriptionRequest(
+                                audioURL: chunk.fileURL,
+                                language: chosenLanguage,
+                                format: .text,
+                                translateToEnglish: false
                             )
-                        )
+                            let output = try await appleEngine.transcribeWithSegments(req, vocabulary: currentVocab)
+                            detectedLang = output.detectedLanguage
+                            hadNonEmptySpeech = true
+                            transcribedChunks.append(
+                                TranscribedMeetingChunk(
+                                    offsetSeconds: chunk.offsetSeconds,
+                                    durationSeconds: chunk.durationSeconds,
+                                    text: output.segments.isEmpty ? output.text : "",
+                                    segments: output.segments
+                                )
+                            )
+                        case .whisperBlood:
+                            // whisper_blood liefert mit `.srt` exakte Zeitsegmente für Pausen-Absatztrennung innerhalb jedes Chunks.
+                            let req = TranscriptionRequest(
+                                audioURL: chunk.fileURL,
+                                language: chosenLanguage,
+                                format: .srt,
+                                translateToEnglish: false
+                            )
+                            let chunkResult = try await engine.transcribe(req, vocabulary: currentVocab)
+                            detectedLang = chunkResult.detectedLanguage
+                            hadNonEmptySpeech = true
+                            let parsedSegments = MeetingTranscriptFormatter.parseSRTSegments(from: chunkResult.text)
+                            transcribedChunks.append(
+                                TranscribedMeetingChunk(
+                                    offsetSeconds: chunk.offsetSeconds,
+                                    durationSeconds: chunk.durationSeconds,
+                                    text: parsedSegments.isEmpty ? chunkResult.text : "",
+                                    segments: parsedSegments
+                                )
+                            )
+                        case .transcribeBlood:
+                            let req = TranscriptionRequest(
+                                audioURL: chunk.fileURL,
+                                language: chosenLanguage,
+                                format: .text,
+                                translateToEnglish: false
+                            )
+                            let chunkResult = try await engine.transcribe(req, vocabulary: currentVocab)
+                            detectedLang = chunkResult.detectedLanguage
+                            hadNonEmptySpeech = true
+                            transcribedChunks.append(
+                                TranscribedMeetingChunk(
+                                    offsetSeconds: chunk.offsetSeconds,
+                                    durationSeconds: chunk.durationSeconds,
+                                    text: chunkResult.text,
+                                    segments: []
+                                )
+                            )
+                        }
                     } catch TranscriptionError.emptyOutput {
                         transcribedChunks.append(
                             TranscribedMeetingChunk(
@@ -805,7 +906,7 @@ final class AppState {
 
                 var diarizationResult = DiarizationResult(speakers: [], turns: [])
                 var fallbackNotice: String?
-                if session.enableSpeakerDiarization && useSRTTimestamps {
+                if session.enableSpeakerDiarization && chosenBackend.supportsTimestampsAndDiarization {
                     self.isDiarizingMeeting = true
                     do {
                         diarizationResult = try await self.speakerDiarizer.diarize(chunks: session.chunks)

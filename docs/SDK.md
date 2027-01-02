@@ -8,7 +8,7 @@
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/AlexanderSmyslowski/wortlaut.git", from: "0.2.0"),
+    .package(url: "https://github.com/AlexanderSmyslowski/wortlaut.git", from: "1.0.0"),
 ],
 targets: [
     .target(
@@ -22,7 +22,7 @@ targets: [
 
 ### Xcode
 
-**File → Add Package Dependencies…** öffnen, `https://github.com/AlexanderSmyslowski/wortlaut.git` eingeben (ab Version `0.2.0`) und das Produkt **`WortlautCore`** dem App-Target zuordnen.
+**File → Add Package Dependencies…** öffnen, `https://github.com/AlexanderSmyslowski/wortlaut.git` eingeben (ab Version `1.0.0`) und das Produkt **`WortlautCore`** dem App-Target zuordnen.
 
 ## 2. Lokale Audiodatei offline transkribieren
 
@@ -45,8 +45,7 @@ print(result.text)
 
 `WortlautTranscriber.localDefault` wählt automatisch:
 - **iOS 18+:** `AppleSpeechEngine` (`SFSpeechRecognizer` mit `requiresOnDeviceRecognition = true` – bricht mit klarer Meldung ab, falls das Offline-Sprachpaket fehlt, und sendet niemals Daten in die Cloud).
-- **macOS 15+:** `WhisperBloodEngine` (`whisper_blood` + `ffmpeg` mit `-protocol_whitelist file`).
-  - **Laufzeitvoraussetzungen auf macOS:** Apple Silicon, externes Sprachmodell (`~/.local/share/whisper-blood/models/ggml-small.bin`), ausführbares `whisper_blood` (`~/.local/bin/whisper_blood`) und `ffmpeg`. In streng sandboxed macOS-Apps (App Sandbox) lassen sich externe Programme außerhalb des App-Bundles nicht direkt starten – dort müssen eigene Programme eingebettet oder eine eigene `TranscriptionEngine` übergeben werden.
+- **macOS 15+:** `WhisperBloodEngine` (`whisper_blood` + `ffmpeg` mit `-protocol_whitelist file`), wenn Programm, Modell und `ffmpeg` lokal eingerichtet sind – andernfalls automatisch `AppleSpeechEngine` (ohne Zusatzprogramme, erfordert `NSSpeechRecognitionUsageDescription` in `Info.plist`).
 
 ## 3. Live-Aufnahme + Offline-Transkription
 

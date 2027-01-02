@@ -9,7 +9,7 @@ Quelloffene Diktier- und Transkriptions-App für Apple-Geräte: die eingebauten 
 </p>
 
 **Wortlaut** besteht aus drei Bausteinen:
-- **`WortlautCore` (Swift Package):** Offline-Transkriptions-Schnittstelle, 16-kHz-PCM-Recorder (macOS & iOS), Apple-On-Device-Engine für iOS (`requiresOnDeviceRecognition = true`), SRT-Formatierung, eigenes Wörterbuch (wortgrenzengenau, umlautsicher, lokal oder in iCloud Drive), App-Group-Eingang für die Share Extension, rein lokaler OpenAI-kompatibler Endpunkt (`127.0.0.1`) und Ordner-Wächter für macOS.
+- **`WortlautCore` (Swift Package):** Offline-Transkriptions-Schnittstelle, 16-kHz-PCM-Recorder (macOS & iOS), Apple-On-Device-Engine für iOS & macOS (`requiresOnDeviceRecognition = true`), SRT-Formatierung, eigenes Wörterbuch (wortgrenzengenau, umlautsicher, lokal oder in iCloud Drive), App-Group-Eingang für die Share Extension, rein lokaler OpenAI-kompatibler Endpunkt (`127.0.0.1`) und Ordner-Wächter für macOS.
 - **`WortlautMac` (native SwiftUI-App für macOS):** Live-Mikrofon-Aufnahme (`⌘R`), Drag & Drop für M4A/MP3/WAV/MP4, Menüleisten-Zugriff, eigenes Wörterbuch mit iCloud-Drive-Speicherort, Ein/Aus-Schalter für die lokale API (für Tools wie T3 Code, Raycast oder Skripte) und automatische Transkription aus einem iCloud- oder lokalen Eingangsordner.
 - **`WortlautIOS` + `WortlautShareExtension` (native SwiftUI-App für iOS 18+):** Einhand-Aufnahme direkt auf dem iPhone, Datei-Import aus „Dateien“, Share Extension für WhatsApp-Sprachnachrichten und Apple Sprachmemos, eigenes lokales Wörterbuch und strikt lokale On-Device-Spracherkennung.
 
@@ -22,9 +22,9 @@ Quelloffene Diktier- und Transkriptions-App für Apple-Geräte: die eingebauten 
 
 ## Voraussetzungen
 
-- **macOS (`WortlautMac`):** Apple Silicon Mac, macOS 15+, Xcode / Swift 6, `ffmpeg` (`brew install ffmpeg`) sowie mindestens eine lokale Blood-Engine:
-  - Standard: `whisper_blood` (`~/.local/bin/whisper_blood`) + `ggml-small.bin` (`~/.local/share/whisper-blood/models/ggml-small.bin`)
-  - Optional: [`transcribe.blood`](https://github.com/chocochu/transcribe.blood) (`brew install chocochu/tap/transcribe-blood && transcribe models pull cohere-nano` für Cohere Transcribe 2 Nano / Parakeet Ultra, umschaltbar unter **Integration → Offline-Motor**)
+- **macOS (`WortlautMac`):** Apple Silicon Mac, macOS 15+. Startet sofort ohne Zusatzprogramme mit **Apple On-Device** (`requiresOnDeviceRecognition = true`). Optional lassen sich unter **Integration → Offline-Motor** zusätzlich schnelle lokale CLI-Engines wählen (`ffmpeg` via `brew install ffmpeg` erforderlich):
+  - Optional: `whisper_blood` (`~/.local/bin/whisper_blood`) + `ggml-small.bin` (`~/.local/share/whisper-blood/models/ggml-small.bin`) – wird automatisch gewählt, wenn lokal vorhanden
+  - Optional: [`transcribe.blood`](https://github.com/chocochu/transcribe.blood) (`brew install chocochu/tap/transcribe-blood && transcribe models pull cohere-nano` für Cohere Transcribe 2 Nano / Parakeet Ultra)
 - **iOS (`WortlautIOS`):** Xcode 16+, iOS 18+, für physische iPhones ein eigenes Apple-Entwicklerteam + App Group `group.de.commcats.wortlaut` (für den iOS-Simulator genügt Xcode ohne Signatur).
 
 ## Bauen & Testen
@@ -52,7 +52,7 @@ sh scripts/build-tinyasr-xcframework.sh
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/AlexanderSmyslowski/wortlaut.git", from: "0.2.0")
+.package(url: "https://github.com/AlexanderSmyslowski/wortlaut.git", from: "1.0.0")
 ```
 
 ```swift

@@ -217,7 +217,11 @@ public enum TranscriptionError: LocalizedError, Sendable {
         case .speechPermissionDenied:
             return "Keine Freigabe für die Spracherkennung. Bitte erlauben Sie Wortlaut den Zugriff in den Einstellungen."
         case .onDeviceRecognitionUnavailable(let locale):
+            #if os(macOS)
+            return "Offline-Spracherkennung ist für \(locale) auf diesem Mac nicht verfügbar. Bitte aktivieren Sie die Diktierfunktion in den Systemeinstellungen (Tastatur → Diktat)."
+            #else
             return "Offline-Spracherkennung ist für \(locale) auf diesem Gerät nicht verfügbar. Bitte laden Sie die Offline-Sprache in den iOS-Einstellungen herunter."
+            #endif
         case .unsupportedTranslation:
             return "Übersetzung ins Englische wird von der gewählten Offline-Engine nicht unterstützt."
         case .unsupportedFormat(let detail):

@@ -91,7 +91,7 @@ public enum SpeakerClustering {
             guard let norm = l2Normalize(obs.embedding), !obs.activeSpans.isEmpty else { continue }
             let earliest = obs.activeSpans.map(\.start).min() ?? obs.windowStartSeconds
 
-            // Harte Obergrenze (`maxExactClusterNodes = 220`): garantiert strikt beschränkte Laufzeit
+            // Harte Obergrenze (`maxExactClusterNodes = 160`): garantiert strikt beschränkte Laufzeit
             // auch bei langen 60–90-Minuten-Sitzungen mit stark streuenden Beobachtungen.
             if nodes.count >= maxExactClusterNodes {
                 var bestIdx = 0

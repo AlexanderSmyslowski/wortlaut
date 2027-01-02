@@ -1607,6 +1607,54 @@ func speakerDiarizationClusteringRenameAndCoreML() async throws {
     #expect(liveResult.speakers.count <= 3)
 }
 
+@Test("AppleSpeechEngine auf macOS validiert Eingaben, Symlinks, Übersetzung und fehlenden Bundle-Hinweis ohne TCC-Abbruch")
+func appleSpeechEngineMacOSValidationAndSafety() async throws {
+    let engine = AppleSpeechEngine()
+    let vocab = Vocabulary()
+
+    // 1. Übersetzung ins Englische wird sauber abgelehnt
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wortlaut-apple-speech-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let wavURL = tmpDir.appendingPathComponent("sample.wav")
+    try writeSynthetic16kMonoWAV(to: wavURL, durationSeconds: 1.0)
+
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribe(
+            TranscriptionRequest(audioURL: wavURL, language: .german, format: .text, translateToEnglish: true),
+            vocabulary: vocab
+        )
+    }
+
+    // 2. Nicht unterstützte Dateiendung & Symlink werden abgelehnt
+    let badExt = tmpDir.appendingPathComponent("notes.txt")
+    try Data("hallo".utf8).write(to: badExt)
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribe(TranscriptionRequest(audioURL: badExt), vocabulary: vocab)
+    }
+
+    let symWav = tmpDir.appendingPathComponent("sym.wav")
+    try FileManager.default.createSymbolicLink(at: symWav, withDestinationURL: wavURL)
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribe(TranscriptionRequest(audioURL: symWav), vocabulary: vocab)
+    }
+
+    // 3. Ohne NSSpeechRecognitionUsageDescription im Test-Runner-Bundle bricht AppleSpeechEngine sauber mit Fehler statt TCC-Absturz ab
+    #expect(!AppleSpeechEngine.hasUsageDescriptionInMainBundle)
+    #expect(await engine.ensureAuthorization() == false)
+    await #expect(throws: TranscriptionError.self) {
+        _ = try await engine.transcribeWithSegments(
+            TranscriptionRequest(audioURL: wavURL, language: .german, format: .text),
+            vocabulary: vocab
+        )
+    }
+
+    // 4. Locale-Zuordnung stimmt für DE/EN/ISO
+    #expect(AppleSpeechEngine.locale(for: .german).identifier == "de-DE")
+    #expect(AppleSpeechEngine.locale(for: .english).identifier == "en-US")
+    #expect(AppleSpeechEngine.locale(for: .code("fr")).identifier == "fr")
+}
+
 private func writeSynthetic16kMonoWAV(to url: URL, durationSeconds: Double) throws {
     let sampleRate: UInt32 = 16_000
     let numSamples = Int(Double(sampleRate) * durationSeconds)

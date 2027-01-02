@@ -99,31 +99,46 @@ struct IntegrationView: View {
                 }
                 .pickerStyle(.menu)
                 .frame(maxWidth: 380, alignment: .leading)
+                .disabled(state.isAnyRecordingBusy || state.isTranscribing)
 
-                if state.engineBackend == .transcribeBlood {
-                    Picker("Modell", selection: Binding(
-                        get: { state.transcribeModelPreset },
-                        set: { state.setTranscribeModelPreset($0) }
-                    )) {
-                        ForEach(TranscribeBloodModelPreset.allCases) { preset in
-                            Text(preset.label).tag(preset)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 380, alignment: .leading)
-
-                    Text("Installation: brew install chocochu/tap/transcribe-blood && transcribe models pull \(state.transcribeModelPreset.rawValue)")
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
+                if state.engineBackend == .appleOnDevice {
+                    Text("Status: \(state.appleSpeechStatusLabel)")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                }
+                    Text("Nutzt Apples lokale On-Device-Spracherkennung ohne Zusatzprogramme. Optional können Sie oben auf whisper.blood oder transcribe.blood wechseln.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    if state.engineBackend == .transcribeBlood {
+                        Picker("Modell", selection: Binding(
+                            get: { state.transcribeModelPreset },
+                            set: { state.setTranscribeModelPreset($0) }
+                        )) {
+                            ForEach(TranscribeBloodModelPreset.allCases) { preset in
+                                Text(preset.label).tag(preset)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 380, alignment: .leading)
+                        .disabled(state.isAnyRecordingBusy || state.isTranscribing)
 
-                Text("Programm: \(state.activeBinaryURL.path)")
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                Text("Modell: \(state.activeModelURL.path)")
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
+                        Text("Installation: brew install chocochu/tap/transcribe-blood && transcribe models pull \(state.transcribeModelPreset.rawValue)")
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let binaryURL = state.activeBinaryURL {
+                        Text("Programm: \(binaryURL.path)")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    if let modelURL = state.activeModelURL {
+                        Text("Modell: \(modelURL.path)")
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Text("Wörterbuch: \(state.vocabularyURL.path)")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
