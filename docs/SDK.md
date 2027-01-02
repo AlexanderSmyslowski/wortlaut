@@ -78,7 +78,7 @@ final class DictationController {
 ### Erforderliche `Info.plist`-Hinweise
 
 - **iOS:** `NSMicrophoneUsageDescription` (für `AudioRecorder`) und `NSSpeechRecognitionUsageDescription` (für `AppleSpeechEngine`).
-- **macOS:** `NSMicrophoneUsageDescription` (für `AudioRecorder`).
+- **macOS:** `NSMicrophoneUsageDescription` (für `AudioRecorder`) sowie `NSSpeechRecognitionUsageDescription` (für `AppleSpeechEngine` / `localDefault()`, falls kein lokales `whisper_blood` installiert ist).
 
 ## 4. Eigene Offline-Engine anbinden (z. B. TinyASR oder CoreML)
 
@@ -113,7 +113,7 @@ let transcriber = WortlautTranscriber(engine: CustomOfflineEngine(), vocabulary:
 | `Vocabulary` / `VocabularyStore` | iOS, macOS | Wortgrenzengenaue Einmal-Ersetzung ohne Kaskaden + JSON-Speicher |
 | `SRTFormatter` | iOS, macOS | Gruppiert zeitgestempelte Segmente in gültige SRT-Untertitel |
 | `SharedInbox` | iOS, macOS | Atomare Übergabe geteilter Audiodateien per App Group (Symlink- & Größenprüfung) |
-| `AppleSpeechEngine` | iOS | Strikte Offline-Spracherkennung über Apples Speech-Framework |
+| `AppleSpeechEngine` | iOS, macOS | Strikte Offline-Spracherkennung über Apples Speech-Framework |
 | `WhisperBloodEngine` | macOS | Lokale Metal-Transkription mit `whisper_blood` + `ffmpeg` |
 | `TranscribeBloodEngine` | macOS | Optionale Metal-Engine für `chocochu/transcribe.blood` (Cohere Transcribe 2 Nano, Parakeet Ultra, Qwen3-ASR) mit strikt lokalem `.gguf`-Pfad |
 | `LocalAPIServer` | macOS | Rein lokaler `127.0.0.1`-Endpunkt (`/v1/audio/transcriptions`) |

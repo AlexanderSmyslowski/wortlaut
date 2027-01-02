@@ -4,30 +4,77 @@ import Foundation
 @preconcurrency import Speech
 
 /// Serialisiert On-Device-Spracherkennungen auf genau einen aktiven Auftrag.
+/// Verwendet zustandsgesicherte Waiter-Boxen ohne unbegrenztes Set-Wachstum bei verspäteten Abbrüchen.
 actor SpeechJobGate {
+    private final class WaiterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var cancelled = false
+        private var settled = false
+
+        func attach(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
+            lock.lock()
+            if cancelled {
+                settled = true
+                lock.unlock()
+                continuation.resume(throwing: CancellationError())
+                return false
+            }
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+
+        func resumeIfActive() -> Bool {
+            lock.lock()
+            guard !settled, let cont = continuation else {
+                lock.unlock()
+                return false
+            }
+            settled = true
+            continuation = nil
+            lock.unlock()
+            cont.resume()
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            guard !settled else {
+                lock.unlock()
+                return
+            }
+            if let cont = continuation {
+                settled = true
+                continuation = nil
+                lock.unlock()
+                cont.resume(throwing: CancellationError())
+            } else {
+                lock.unlock()
+            }
+        }
+    }
+
     private var busy = false
-    private var waiters: [(id: UUID, cont: CheckedContinuation<Void, Error>)] = []
-    private var cancelledBeforeEnqueue: Set<UUID> = []
+    private var waiters: [WaiterBox] = []
 
     func withPermit<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
         try Task.checkCancellation()
         if busy {
-            let waiterID = UUID()
+            let box = WaiterBox()
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                    if cancelledBeforeEnqueue.remove(waiterID) != nil {
-                        cont.resume(throwing: CancellationError())
-                        return
-                    }
+                    guard box.attach(cont) else { return }
                     if !busy {
                         busy = true
-                        cont.resume()
+                        _ = box.resumeIfActive()
                         return
                     }
-                    waiters.append((id: waiterID, cont: cont))
+                    waiters.append(box)
                 }
             } onCancel: {
-                Task { await self.cancelWaiter(id: waiterID) }
+                box.cancel()
             }
         } else {
             busy = true
@@ -37,22 +84,14 @@ actor SpeechJobGate {
         return try await operation()
     }
 
-    private func cancelWaiter(id: UUID) {
-        if let idx = waiters.firstIndex(where: { $0.id == id }) {
-            let entry = waiters.remove(at: idx)
-            entry.cont.resume(throwing: CancellationError())
-        } else {
-            cancelledBeforeEnqueue.insert(id)
-        }
-    }
-
     private func release() {
-        if !waiters.isEmpty {
+        while !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.cont.resume()
-        } else {
-            busy = false
+            if next.resumeIfActive() {
+                return
+            }
         }
+        busy = false
     }
 }
 
@@ -122,7 +161,14 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         }
     }
 
-    private static func validateLocalRegularAudioFile(_ url: URL) throws {
+    /// Erkennt Apples „Keine Sprache erkannt“-Fehler (`kAFAssistantErrorDomain` 1110 / 203),
+    /// damit stille Abschnitte in Besprechungen sauber übersprungen werden statt abzubrechen.
+    public static func isNoSpeechError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == "kAFAssistantErrorDomain" && (ns.code == 1110 || ns.code == 203)
+    }
+
+    private static func validateInputBasics(_ url: URL) throws -> String {
         guard url.isFileURL else {
             throw TranscriptionError.unsupportedInput("Nur lokale Dateien sind erlaubt.")
         }
@@ -130,17 +176,82 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         guard SharedInbox.supportedExtensions.contains(ext) else {
             throw TranscriptionError.unsupportedInput("Nicht unterstützte Dateiendung '.\(ext)'.")
         }
-        var st = stat()
-        guard lstat(url.path, &st) == 0 else {
-            throw TranscriptionError.unsupportedInput(url.lastPathComponent)
-        }
-        let fileType = st.st_mode & S_IFMT
-        guard fileType == S_IFREG else {
-            if fileType == S_IFLNK {
+        return ext
+    }
+
+    /// Öffnet die Eingabedatei einmalig per `O_NOFOLLOW`, prüft `fstat` (reguläre Datei, Größenlimit)
+    /// und legt eine private Kopie im geschützten Temp-Verzeichnis an, damit kein TOCTOU-Dateiaustausch möglich ist.
+    private static func stageLocalAudioFile(_ url: URL, extension ext: String) throws -> (stagedURL: URL, cleanupDir: URL) {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            if errno == ELOOP {
                 throw TranscriptionError.unsupportedInput("Symbolische Links sind aus Sicherheitsgründen nicht erlaubt.")
             }
             throw TranscriptionError.unsupportedInput(url.lastPathComponent)
         }
+        defer { close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            throw TranscriptionError.unsupportedInput(url.lastPathComponent)
+        }
+        guard st.st_size > 0 else {
+            throw TranscriptionError.emptyOutput
+        }
+        guard st.st_size <= SharedInbox.defaultMaxFileBytes else {
+            throw TranscriptionError.unsupportedInput("Audiodatei ist zu groß (maximal \(SharedInbox.defaultMaxFileBytes / (1024 * 1024)) MB).")
+        }
+
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wortlaut-speech-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: stagingDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let stagedURL = stagingDir.appendingPathComponent("input.\(ext)")
+        let outFD = open(stagedURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard outFD >= 0 else {
+            try? FileManager.default.removeItem(at: stagingDir)
+            throw TranscriptionError.unsupportedInput("Temporäre Arbeitsdatei konnte nicht angelegt werden.")
+        }
+
+        var copySucceeded = false
+        defer {
+            close(outFD)
+            if !copySucceeded {
+                try? FileManager.default.removeItem(at: stagingDir)
+            }
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        var totalWritten: Int64 = 0
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n == 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw TranscriptionError.unsupportedInput(url.lastPathComponent)
+            }
+            totalWritten += Int64(n)
+            if totalWritten > SharedInbox.defaultMaxFileBytes {
+                throw TranscriptionError.unsupportedInput("Audiodatei überschreitet das Größenlimit.")
+            }
+            var offset = 0
+            while offset < n {
+                let written = buffer.withUnsafeBytes { raw in
+                    write(outFD, raw.baseAddress!.advanced(by: offset), n - offset)
+                }
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw TranscriptionError.unsupportedInput("Temporäre Arbeitsdatei konnte nicht geschrieben werden.")
+                }
+                offset += written
+            }
+        }
+
+        copySucceeded = true
+        return (stagedURL, stagingDir)
     }
 
     /// Transkribiert offline und liefert zusätzlich die zeitgestempelten Wortsegmente (für Pausen-Absatztrennung im Besprechungs-Modus).
@@ -151,7 +262,9 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         guard !request.translateToEnglish else {
             throw TranscriptionError.unsupportedTranslation
         }
-        try Self.validateLocalRegularAudioFile(request.audioURL)
+        let ext = try Self.validateInputBasics(request.audioURL)
+        let staged = try Self.stageLocalAudioFile(request.audioURL, extension: ext)
+        defer { try? FileManager.default.removeItem(at: staged.cleanupDir) }
 
         #if os(macOS)
         guard Self.hasUsageDescriptionInMainBundle else {
@@ -175,8 +288,6 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
         }
 
         return try await gate.withPermit {
-            // Direkt vor dem eigentlichen Start erneut prüfen (nach Wartezeit im Gate, inkl. Symlink-Schutz).
-            try Self.validateLocalRegularAudioFile(request.audioURL)
             guard let recognizer = SFSpeechRecognizer(locale: targetLocale),
                   recognizer.isAvailable,
                   recognizer.supportsOnDeviceRecognition else {
@@ -186,7 +297,7 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
             let start = Date()
             let (rawText, segments) = try await recognizeOffline(
                 recognizer: recognizer,
-                audioURL: request.audioURL,
+                audioURL: staged.stagedURL,
                 timeoutSeconds: timeoutSeconds
             )
 
@@ -343,7 +454,11 @@ public struct AppleSpeechEngine: TranscriptionEngine, Sendable {
                         return
                     }
                     if let error {
-                        box.finish(throwing: TranscriptionError.engineFailed(error.localizedDescription))
+                        if Self.isNoSpeechError(error) {
+                            box.finish(throwing: TranscriptionError.emptyOutput)
+                        } else {
+                            box.finish(throwing: TranscriptionError.engineFailed(error.localizedDescription))
+                        }
                     }
                 }
                 box.setTask(recognitionTask)

@@ -146,6 +146,26 @@ struct TranscribeView: View {
 
             recordingBar
 
+            if !state.failedQuickRecordings.isEmpty {
+                ForEach(state.failedQuickRecordings) { rec in
+                    HStack(spacing: 12) {
+                        Text("Gesicherte Aufnahme (\(TranscriptionResult.recordingDisplayTitle(for: rec.createdAt))) bereit.")
+                            .font(.callout)
+                        Spacer()
+                        Button("Erneut versuchen") {
+                            state.retryFailedQuickRecording(id: rec.id)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Verwerfen", role: .destructive) {
+                            state.discardFailedQuickRecording(id: rec.id)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(12)
+                    .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
             if !state.failedMeetingSessions.isEmpty {
                 ForEach(state.failedMeetingSessions) { session in
                     HStack(spacing: 12) {

@@ -85,7 +85,15 @@ final class AppState {
     var meetingMarkers: [MeetingMarker] = []
     var meetingProgressCurrent: Int = 0
     var meetingProgressTotal: Int = 0
+    struct FailedQuickRecording: Identifiable {
+        let id: UUID
+        let wavURL: URL
+        let createdAt: Date
+        let autoCopy: Bool
+    }
+
     var failedMeetingSessions: [CompletedMeetingSession] = []
+    var failedQuickRecordings: [FailedQuickRecording] = []
 
     var isRecording: Bool = false
     var isStartingRecording: Bool = false
@@ -457,6 +465,24 @@ final class AppState {
         }
     }
 
+    private func ensureEngineReadyBeforeRecording() async throws {
+        guard engineBackend == .appleOnDevice else { return }
+        guard AppleSpeechEngine.hasUsageDescriptionInMainBundle else {
+            throw TranscriptionError.engineFailed(
+                "Apple On-Device erfordert die gebündelte App (Wortlaut.app). Bitte über dist/Wortlaut.app starten oder unter Integration auf whisper.blood wechseln."
+            )
+        }
+        let granted = await appleSpeechEngine.ensureAuthorization()
+        try Task.checkCancellation()
+        guard granted else {
+            throw TranscriptionError.speechPermissionDenied
+        }
+        let targetLocale = AppleSpeechEngine.locale(for: language)
+        guard AppleSpeechEngine.supportsOnDevice(for: language) else {
+            throw TranscriptionError.onDeviceRecognitionUnavailable(targetLocale.identifier)
+        }
+    }
+
     func startRecording() {
         guard !isAnyRecordingBusy, !isTranscribing else { return }
         errorMessage = nil
@@ -467,6 +493,7 @@ final class AppState {
             guard let self else { return }
             defer { self.isStartingRecording = false }
             do {
+                try await self.ensureEngineReadyBeforeRecording()
                 _ = try await self.recorder.startRecording()
                 guard !Task.isCancelled else {
                     self.recorder.cancelRecording()
@@ -549,6 +576,7 @@ final class AppState {
         meetingActionTask = Task { [weak self] in
             guard let self else { return }
             do {
+                try await self.ensureEngineReadyBeforeRecording()
                 try await self.meetingRecorder.startSession(
                     consentConfirmed: true,
                     enableSpeakerDiarization: diarizationFlag
@@ -739,6 +767,28 @@ final class AppState {
         }
     }
 
+    func retryFailedQuickRecording(id: UUID) {
+        guard let idx = failedQuickRecordings.firstIndex(where: { $0.id == id }) else { return }
+        let rec = failedQuickRecordings.remove(at: idx)
+        errorMessage = nil
+        enqueueFile(rec.wavURL, removeParentAfterward: true, autoCopyResult: rec.autoCopy)
+    }
+
+    func discardFailedQuickRecording(id: UUID) {
+        guard let idx = failedQuickRecordings.firstIndex(where: { $0.id == id }) else { return }
+        let rec = failedQuickRecordings.remove(at: idx)
+        try? FileManager.default.removeItem(at: rec.wavURL.deletingLastPathComponent())
+    }
+
+    private func storeFailedQuickRecording(wavURL: URL, autoCopy: Bool) {
+        if failedQuickRecordings.count >= 5, let oldest = failedQuickRecordings.first {
+            discardFailedQuickRecording(id: oldest.id)
+        }
+        failedQuickRecordings.append(
+            FailedQuickRecording(id: UUID(), wavURL: wavURL, createdAt: Date(), autoCopy: autoCopy)
+        )
+    }
+
     private func processNextQueuedFile() {
         guard !isTranscribing else { return }
         if pendingQueue.isEmpty && !pendingMeetings.isEmpty {
@@ -764,19 +814,26 @@ final class AppState {
         let taskID = UUID()
 
         let task = Task { [weak self] in
-            defer {
-                if next.removeParent {
-                    try? FileManager.default.removeItem(at: next.url.deletingLastPathComponent())
-                }
-            }
             do {
                 var result = try await engine.transcribe(req, vocabulary: currentVocab)
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self else {
+                    if next.removeParent {
+                        try? FileManager.default.removeItem(at: next.url.deletingLastPathComponent())
+                    }
+                    return
+                }
                 if next.removeParent {
                     result.sourceName = TranscriptionResult.recordingDisplayTitle(for: result.createdAt)
                 }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
-                self.recordCompletedResult(result, selectIfNew: true)
+                let savedIDs = self.recordCompletedResult(result, selectIfNew: true)
+                if next.removeParent {
+                    if savedIDs.contains(result.id) {
+                        try? FileManager.default.removeItem(at: next.url.deletingLastPathComponent())
+                    } else {
+                        self.storeFailedQuickRecording(wavURL: next.url, autoCopy: next.autoCopy)
+                    }
+                }
                 self.isTranscribing = false
                 self.activeFileName = nil
                 if next.autoCopy {
@@ -785,6 +842,9 @@ final class AppState {
                 }
                 self.processNextQueuedFile()
             } catch is CancellationError {
+                if next.removeParent {
+                    try? FileManager.default.removeItem(at: next.url.deletingLastPathComponent())
+                }
                 guard let self else { return }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
                 self.isTranscribing = false
@@ -792,6 +852,10 @@ final class AppState {
             } catch {
                 guard let self else { return }
                 self.activeTranscriptionTasks.removeValue(forKey: taskID)
+                if next.removeParent {
+                    // Aufnahme-WAV bei Fehler behalten, damit kein Diktat verloren geht.
+                    self.storeFailedQuickRecording(wavURL: next.url, autoCopy: next.autoCopy)
+                }
                 self.errorMessage = error.localizedDescription
                 self.isTranscribing = false
                 self.activeFileName = nil

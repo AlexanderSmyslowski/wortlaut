@@ -1653,6 +1653,14 @@ func appleSpeechEngineMacOSValidationAndSafety() async throws {
     #expect(AppleSpeechEngine.locale(for: .german).identifier == "de-DE")
     #expect(AppleSpeechEngine.locale(for: .english).identifier == "en-US")
     #expect(AppleSpeechEngine.locale(for: .code("fr")).identifier == "fr")
+
+    // 5. Apple-Stille-Fehler (kAFAssistantErrorDomain 1110 / 203) wird sauber als emptyOutput erkannt
+    let noSpeech1110 = NSError(domain: "kAFAssistantErrorDomain", code: 1110)
+    let noSpeech203 = NSError(domain: "kAFAssistantErrorDomain", code: 203)
+    let otherErr = NSError(domain: "kAFAssistantErrorDomain", code: 404)
+    #expect(AppleSpeechEngine.isNoSpeechError(noSpeech1110))
+    #expect(AppleSpeechEngine.isNoSpeechError(noSpeech203))
+    #expect(!AppleSpeechEngine.isNoSpeechError(otherErr))
 }
 
 private func writeSynthetic16kMonoWAV(to url: URL, durationSeconds: Double) throws {
